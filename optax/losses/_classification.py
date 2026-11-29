@@ -85,16 +85,6 @@ def sigmoid_binary_cross_entropy(
   return -labels * log_p - (1.0 - labels) * log_not_p
 
 
-@functools.partial(
-    warn_deprecated_function, replacement='sigmoid_binary_cross_entropy'
-)
-def binary_logistic_loss(
-    logits: jax.typing.ArrayLike,
-    labels: jax.typing.ArrayLike,
-) -> jax.Array:
-  return sigmoid_binary_cross_entropy(logits, labels)
-
-
 def hinge_loss(
     predictor_outputs: jax.typing.ArrayLike, targets: jax.typing.ArrayLike
 ) -> jax.Array:
@@ -153,14 +143,6 @@ def sparsemax_loss(
   """
   # pyrefly: ignore[unsupported-operation]
   return jax.nn.sparse_plus(jnp.where(labels, -logits, logits))
-
-
-@functools.partial(warn_deprecated_function, replacement='sparsemax_loss')
-def binary_sparsemax_loss(
-    logits: jax.typing.ArrayLike,
-    labels: jax.typing.ArrayLike,
-) -> jax.Array:
-  return sparsemax_loss(logits, labels)
 
 
 @jax.custom_jvp
