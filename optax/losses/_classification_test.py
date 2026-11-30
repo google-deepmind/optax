@@ -24,6 +24,7 @@ import jax.test_util as jaxtest
 import numpy as np
 from optax import projections
 from optax._src import test_utils
+from optax._src import utils
 from optax.losses import _classification
 
 
@@ -415,13 +416,32 @@ class PolyLossTest(parameterized.TestCase):
     for gradient in (dx, dy):
       np.testing.assert_array_equal(np.asarray(gradient)[~np.asarray(mask)], 0.)
 
-  def test_confident_predictions_with_per_example_mask(self):
-    logits = jnp.array([[6., 0.], [3., 0.]], dtype=jnp.bfloat16)
-    labels = jnp.array([1., 0.], dtype=jnp.bfloat16)
-    loss = functools.partial(_classification.poly_loss_cross_entropy,
-                             labels=labels, epsilon=-1.)
-    result = loss(logits, where=jnp.array([True, False]))
-    np.testing.assert_array_equal(result, [loss(logits[0]), 0.])
+  def test_where_broadcasts_over_classes(self):
+    logits = jnp.array([[3., 1.], [2., 4.]])
+    labels = jnp.array([[1., 0.], [1., 0.]])
+    # Only the target class is visible in each row, so both losses are zero.
+    result = _classification.poly_loss_cross_entropy(
+        logits, labels, where=jnp.array([True, False])
+    )
+    np.testing.assert_array_equal(result, [0., 0.])
+
+  @parameterized.parameters(2.0, -1.0, -2.0)
+  def test_confident_prediction_float64(self, epsilon):
+    margin = 3.0
+    with utils.x64_precision(True):
+      logits = jnp.array([margin, 0.0], dtype=jnp.float64)
+      labels = jnp.array([1.0, 0.0], dtype=jnp.float64)
+      value, grad = jax.value_and_grad(_classification.poly_loss_cross_entropy)(
+          logits, labels, epsilon=epsilon
+      )
+      q = 1 / (1 + np.exp(margin))  # Probability of the second class.
+      expected_loss = np.log1p(np.exp(-margin)) + epsilon * q
+      expected_grad = q * (1 + epsilon * (1 - q))
+      self.assertEqual(value.dtype, jnp.float64)
+      np.testing.assert_allclose(value, expected_loss, rtol=1e-13, atol=0)
+      np.testing.assert_allclose(
+          grad, [-expected_grad, expected_grad], rtol=1e-13, atol=0
+      )
 
   @parameterized.parameters(
       {'eps': 2, 'expected': 4.5317},

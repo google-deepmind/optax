@@ -484,7 +484,6 @@ def multiclass_perceptron_loss(
   return jnp.max(scores, axis=-1) - _dot_last_dim(scores, one_hot_labels)
 
 
-@functools.partial(jax.jit, static_argnames=('axis',), inline=True)
 def poly_loss_cross_entropy(
     logits: jax.typing.ArrayLike,
     labels: jax.typing.ArrayLike,
@@ -522,8 +521,7 @@ def poly_loss_cross_entropy(
       - It is also recommended to adjust this value based on the task, e.g. by
       using grid search.
     axis: Axis or axes along which to compute.
-    where: Mask of included elements, broadcastable to the logits. A mask
-      shaped like the reduced loss selects whole examples.
+    where: Elements to include in the computation.
 
   Returns:
     Poly loss between each prediction and the corresponding target
@@ -539,22 +537,11 @@ def poly_loss_cross_entropy(
   utils.check_subdtype(logits, jnp.floating)
   utils.check_subdtype(labels, jnp.floating)
   out_dtype = jnp.result_type(logits, labels, epsilon)
-  acc_dtype = (
-      jnp.float64 if out_dtype in (jnp.float64, jnp.complex128) else jnp.float32
-  )
+  acc_dtype = jnp.float64 if out_dtype == jnp.float64 else jnp.float32
   logits = jnp.asarray(logits, acc_dtype)
   labels = jnp.asarray(labels, acc_dtype)
   if where is not None:
     where = jnp.asarray(where)
-    if axis is not None and 0 < where.ndim < logits.ndim:
-      axes = canonicalize_axes(
-          axis if isinstance(axis, tuple) else (axis,), logits.ndim
-      )
-      batch_shape = tuple(
-          n for i, n in enumerate(logits.shape) if i not in axes
-      )
-      if where.shape == batch_shape:
-        where = jnp.expand_dims(where, axes)
   largest = jnp.max(logits, axis, where=where, initial=-jnp.inf, keepdims=True)
   shifted = logits - jax.lax.stop_gradient(largest)
   if where is not None:
@@ -588,10 +575,7 @@ def poly_loss_cross_entropy(
   series = 1 / degree
   for k in range(degree - 1, 1, -1):
     series = 1 / k + tail * series
-  eps_dtype = (
-      out_dtype if jnp.issubdtype(out_dtype, jnp.complexfloating) else acc_dtype
-  )
-  epsilon = jnp.asarray(epsilon, eps_dtype)
+  epsilon = jnp.asarray(epsilon, acc_dtype)
   loss = other_ce + epsilon * other_one_minus_pt
   loss = loss + (top_label * tail) * ((epsilon + 1) + tail * series)
   return loss.astype(out_dtype)
