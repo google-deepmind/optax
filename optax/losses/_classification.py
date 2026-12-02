@@ -15,6 +15,7 @@
 """Classification losses."""
 
 import functools
+import math
 import operator
 from typing import Optional, Union
 
@@ -551,7 +552,7 @@ def kl_divergence(
     log_predictions: Probabilities of predicted distribution with shape [...,
       dim]. Expected to be in the log-space to avoid underflow.
     targets: Probabilities of target distribution with shape [..., dim].
-      Expected to be strictly positive.
+      Expected to be non-negative.
     axis: Axis or axes along which to compute.
     where: Elements to include in the computation.
 
@@ -568,8 +569,17 @@ def kl_divergence(
   """
   utils.check_subdtype(log_predictions, jnp.floating)
   utils.check_subdtype(targets, jnp.floating)
-  loss = targets * (
-      jnp.where(targets == 0, 0, jnp.log(targets)) - log_predictions
+  log_predictions = jnp.asarray(log_predictions)
+  targets = jnp.asarray(targets)
+  # Double-where guard avoids both 0 * (-inf) = NaN when log_predictions == -inf
+  # and NaN gradients w.r.t. targets at 0 from differentiating jnp.log(targets).
+  is_zero_target = targets == 0.0
+  safe_targets = jnp.where(is_zero_target, 1.0, targets)
+  safe_log_predictions = jnp.where(is_zero_target, 0.0, log_predictions)
+  loss = jnp.where(
+      is_zero_target,
+      0.0,
+      safe_targets * (jnp.log(safe_targets) - safe_log_predictions),
   )
   return jnp.sum(loss, axis=axis, where=where)
 
@@ -601,9 +611,60 @@ def kl_divergence_with_log_targets(
   """
   utils.check_subdtype(log_predictions, jnp.floating)
   utils.check_subdtype(log_targets, jnp.floating)
-  # pyrefly: ignore[unsupported-operation]
-  loss = jnp.exp(log_targets) * (log_targets - log_predictions)
+  log_predictions = jnp.asarray(log_predictions)
+  log_targets = jnp.asarray(log_targets)
+  # Mask log_targets == -inf (zero target probability) to avoid 0 * (-inf) = NaN
+  # in both the forward value and gradients.
+  is_zero_target = jnp.isneginf(log_targets)
+  safe_log_targets = jnp.where(is_zero_target, 0.0, log_targets)
+  safe_log_predictions = jnp.where(is_zero_target, 0.0, log_predictions)
+  loss = jnp.where(
+      is_zero_target,
+      0.0,
+      jnp.exp(safe_log_targets) * (safe_log_targets - safe_log_predictions),
+  )
   return jnp.sum(loss, axis=axis, where=where)
+
+
+def _expm1_minus_x_small(x: jax.Array) -> jax.Array:
+  """Evaluates expm1(x) - x >= 0 via Horner series for |x| < 0.5."""
+  nmant = jnp.finfo(x.dtype).nmant
+  if nmant <= 7:  # bfloat16
+    n_terms = 4
+  elif nmant <= 10:  # float16
+    n_terms = 5
+  elif nmant <= 23:  # float32
+    n_terms = 8
+  else:  # float64
+    n_terms = 15
+  acc = jnp.asarray(1.0 / math.factorial(n_terms + 1), dtype=x.dtype)
+  for k in range(n_terms - 2, -1, -1):
+    acc = acc * x + jnp.asarray(1.0 / math.factorial(k + 2), dtype=x.dtype)
+  return (x * x) * acc
+
+
+def _pointwise_generalized_kl(
+    log_predictions: jax.Array,
+    targets: jax.Array,
+) -> jax.Array:
+  """Pointwise non-negative generalized KL: p * (log(p) - x) + exp(x) - p."""
+  zero_target = targets == 0.0
+  safe_targets = jnp.where(zero_target, 1.0, targets)
+  d = log_predictions - jnp.log(safe_targets)
+  small_d = jnp.abs(d) < 0.5
+  safe_d_small = jnp.where(small_d, d, 0.0)
+  # For |d| < 0.5, evaluate p * (expm1(d) - d) = p * d^2 * sum d^k / (k + 2)!
+  # directly to avoid catastrophic cancellation and negative values.
+  series_val = safe_targets * _expm1_minus_x_small(safe_d_small)
+  # Mask inactive branches so jnp.exp cannot overflow during differentiation.
+  safe_log_pred_large = jnp.where(zero_target | small_d, 0.0, log_predictions)
+  safe_d_large = jnp.where(zero_target | small_d, 0.0, d)
+  large_val = (
+      jnp.exp(safe_log_pred_large) - safe_targets - safe_targets * safe_d_large
+  )
+  pos_val = jnp.where(small_d, series_val, large_val)
+  safe_log_pred_zero = jnp.where(zero_target, log_predictions, 0.0)
+  return jnp.where(zero_target, jnp.exp(safe_log_pred_zero), pos_val)
 
 
 def generalized_kl_divergence(
@@ -625,7 +686,7 @@ def generalized_kl_divergence(
     log_predictions: Probabilities of predicted distribution with shape [...,
       dim]. Expected to be in the log-space to avoid underflow.
     targets: Probabilities of target distribution with shape [..., dim].
-      Expected to be strictly positive.
+      Expected to be non-negative.
     axis: Axis or axes along which to compute.
     where: Elements to include in the computation.
 
@@ -645,9 +706,16 @@ def generalized_kl_divergence(
 
   .. versionadded:: 0.2.4
   """
-  x = kl_divergence(log_predictions, targets, axis=axis, where=where)
-  y = jnp.sum(jnp.exp(log_predictions) - targets, axis=axis, where=where)
-  return x + y
+  utils.check_subdtype(log_predictions, jnp.floating)
+  utils.check_subdtype(targets, jnp.floating)
+  log_predictions_arr, targets_arr = jnp.broadcast_arrays(
+      jnp.asarray(log_predictions), jnp.asarray(targets)
+  )
+  dtype = jnp.result_type(log_predictions_arr, targets_arr)
+  loss = _pointwise_generalized_kl(
+      log_predictions_arr.astype(dtype), targets_arr.astype(dtype)
+  )
+  return jnp.sum(loss, axis=axis, where=where)
 
 
 @functools.partial(

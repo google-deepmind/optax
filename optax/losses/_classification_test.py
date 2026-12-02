@@ -637,6 +637,81 @@ class GeneralizedKLDivergenceTest(parameterized.TestCase):
     y = _classification.generalized_kl_divergence(self.log_ps[0], self.qs[0])
     np.testing.assert_allclose(x, y, atol=1e-4)
 
+  def test_near_equality_nonnegative_and_accurate(self):
+    targets = jnp.array([0.2, 0.3, 0.5], dtype=jnp.float32)
+    delta = jnp.array([1e-4, -1e-4, 5e-5], dtype=jnp.float32)
+    log_preds = jnp.log(targets) + delta
+    val, (g_pred, g_tgt) = jax.jit(
+        jax.value_and_grad(
+            _classification.generalized_kl_divergence, argnums=(0, 1)
+        )
+    )(log_preds, targets)
+    self.assertGreater(float(val), 0.0)
+    t64 = np.asarray(targets, dtype=np.float64)
+    d64 = np.asarray(log_preds - jnp.log(targets), dtype=np.float64)
+    np.testing.assert_allclose(
+        d64, np.asarray(delta, dtype=np.float64), rtol=1e-2
+    )
+    ref = np.sum(t64 * (np.expm1(d64) - d64))
+    np.testing.assert_allclose(val, ref, rtol=1e-3, atol=0.0)
+    np.testing.assert_allclose(g_pred, t64 * np.expm1(d64), rtol=1e-3, atol=0.0)
+    np.testing.assert_allclose(g_tgt, -d64, rtol=1e-3, atol=0.0)
+
+    # Second derivative stays finite and matches exp(log_preds).
+    h_pred = jax.grad(
+        lambda lp: jnp.sum(
+            jax.grad(_classification.generalized_kl_divergence)(lp, targets)
+        )
+    )(log_preds)
+    np.testing.assert_allclose(h_pred, np.exp(np.asarray(log_preds)), rtol=1e-3)
+
+    # Large |d| >= 0.5 branch: verify value and both gradients.
+    log_preds_far = jnp.array([0.5, -2.5, 0.2], dtype=jnp.float32)
+    val_far, (g_pred_far, g_tgt_far) = jax.value_and_grad(
+        _classification.generalized_kl_divergence, argnums=(0, 1)
+    )(log_preds_far, targets)
+    lp_far64 = np.asarray(log_preds_far, dtype=np.float64)
+    ref_far = np.sum(t64 * (np.log(t64) - lp_far64) + np.exp(lp_far64) - t64)
+    np.testing.assert_allclose(val_far, ref_far, rtol=1e-4, atol=0.0)
+    np.testing.assert_allclose(
+        g_pred_far, np.exp(lp_far64) - t64, rtol=1e-4, atol=0.0
+    )
+    np.testing.assert_allclose(
+        g_tgt_far, np.log(t64) - lp_far64, rtol=1e-4, atol=0.0
+    )
+
+    # Zero targets (including log_predictions == -inf): exact values and grads.
+    log_preds_z = jnp.array([-1.0, -2.0, -jnp.inf], dtype=jnp.float32)
+    targets_z = jnp.array([0.5, 0.0, 0.0], dtype=jnp.float32)
+    val_z, (g_pred_z, g_tgt_z) = jax.value_and_grad(
+        _classification.generalized_kl_divergence, argnums=(0, 1)
+    )(log_preds_z, targets_z)
+    ref_z = 0.5 * (np.log(0.5) + 1.0) + np.exp(-1.0) - 0.5 + np.exp(-2.0)
+    np.testing.assert_allclose(val_z, ref_z, rtol=1e-5, atol=0.0)
+    np.testing.assert_allclose(
+        g_pred_z, [np.exp(-1.0) - 0.5, np.exp(-2.0), 0.0], rtol=1e-5, atol=0.0
+    )
+    np.testing.assert_allclose(
+        g_tgt_z, [np.log(0.5) + 1.0, 0.0, 0.0], rtol=1e-5, atol=0.0
+    )
+
+    # Low-precision dtypes stay non-negative and finite near equality.
+    for dtype in (jnp.bfloat16, jnp.float16):
+      t_low = targets.astype(dtype)
+      lp_low = jnp.log(t_low) + jnp.array([1e-2, -1e-2, 5e-3], dtype=dtype)
+      val_low = _classification.generalized_kl_divergence(lp_low, t_low)
+      self.assertTrue(bool(jnp.isfinite(val_low)))
+      self.assertGreaterEqual(float(val_low), 0.0)
+
+    # Exact zero value and gradients (w.r.t. both inputs) at equality.
+    exact_log_preds = jnp.log(targets)
+    val_eq, (g_pred_eq, g_tgt_eq) = jax.value_and_grad(
+        _classification.generalized_kl_divergence, argnums=(0, 1)
+    )(exact_log_preds, targets)
+    np.testing.assert_allclose(val_eq, 0.0, atol=0.0)
+    np.testing.assert_allclose(g_pred_eq, 0.0, atol=0.0)
+    np.testing.assert_allclose(g_tgt_eq, 0.0, atol=0.0)
+
 
 class PerceptronTest(parameterized.TestCase):
 
@@ -741,6 +816,18 @@ class KLDivergenceTest(parameterized.TestCase):
     )
     np.testing.assert_allclose(x, y, atol=1e-4)
 
+  def test_zero_target_no_nan(self):
+    log_preds = jnp.array([-1.0, -2.0, -jnp.inf], dtype=jnp.float32)
+    targets = jnp.array([0.5, 0.0, 0.0], dtype=jnp.float32)
+    val, (g_pred, g_tgt) = jax.value_and_grad(
+        _classification.kl_divergence, argnums=(0, 1)
+    )(log_preds, targets)
+    np.testing.assert_allclose(val, 0.5 * (np.log(0.5) + 1.0), rtol=1e-5)
+    np.testing.assert_allclose(g_pred[0], -0.5, rtol=1e-5)
+    np.testing.assert_allclose(g_tgt[0], np.log(0.5) + 2.0, rtol=1e-5)
+    np.testing.assert_array_equal(g_pred[1:], 0.0)
+    np.testing.assert_array_equal(g_tgt[1:], 0.0)
+
 
 class KLDivergenceWithLogTargetsTest(parameterized.TestCase):
 
@@ -800,6 +887,21 @@ class KLDivergenceWithLogTargetsTest(parameterized.TestCase):
         np.moveaxis(targets, axis, -1),
     )
     np.testing.assert_allclose(x, y, atol=1e-4)
+
+  def test_zero_target_probability_no_nan(self):
+    log_preds = jnp.array([-1.0, -2.0, -jnp.inf], dtype=jnp.float32)
+    log_targets = jnp.array([-0.5, -jnp.inf, -jnp.inf], dtype=jnp.float32)
+    val, (g_pred, g_tgt) = jax.value_and_grad(
+        _classification.kl_divergence_with_log_targets, argnums=(0, 1)
+    )(log_preds, log_targets)
+    p0 = np.exp(-0.5)
+    np.testing.assert_allclose(val, p0 * (-0.5 - (-1.0)), rtol=1e-5)
+    np.testing.assert_allclose(g_pred[0], -p0, rtol=1e-5)
+    np.testing.assert_allclose(
+        g_tgt[0], p0 * ((-0.5 - (-1.0)) + 1.0), rtol=1e-5
+    )
+    np.testing.assert_array_equal(g_pred[1:], 0.0)
+    np.testing.assert_array_equal(g_tgt[1:], 0.0)
 
 
 def _lengths_to_paddings(
