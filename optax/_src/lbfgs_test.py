@@ -516,7 +516,7 @@ class LBFGSTest(parameterized.TestCase):
         C=1.0 / (1e-6 * inputs.shape[0]),
         tol=1e-5,
         solver='liblinear',
-        penalty='l2',
+        l1_ratio=0.0,
         random_state=0,
     )
     logreg = logreg.fit(inputs, labels)
