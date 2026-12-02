@@ -643,6 +643,228 @@ def _expm1_minus_x_small(x: jax.Array) -> jax.Array:
   return (x * x) * acc
 
 
+def _kl_with_logits_core(
+    logits: jax.Array,
+    target_logits: jax.Array,
+    axis: Union[int, tuple[int, ...], None],
+    where: Union[jax.Array, None],
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+  """Computes KL(softmax(target_logits) || softmax(logits)) and its partials."""
+  if where is None:
+    active = jnp.ones(logits.shape, dtype=jnp.bool_)
+    if axis is None:
+      axes = tuple(range(logits.ndim))
+    elif isinstance(axis, int):
+      axes = (canonicalize_axis(axis, logits.ndim),)
+    else:
+      axes = canonicalize_axes(axis, logits.ndim)
+    any_active = all(logits.shape[a] > 0 for a in axes)
+  else:
+    active = where
+    any_active = jnp.any(active, axis=axis, keepdims=True)
+
+  q_neg_inf = jnp.isneginf(logits)
+  p_neg_inf = jnp.isneginf(target_logits)
+  valid_q = active & (~(p_neg_inf & q_neg_inf))
+  valid_p = active & (~p_neg_inf)
+  valid_both = valid_p & (~q_neg_inf)
+
+  # Max over active entries detects NaNs, +inf, and all-(-inf) inputs while
+  # providing the shift for log_softmax without extra reductions.
+  q_max = jnp.max(
+      jnp.where(active, logits, -jnp.inf),
+      axis=axis,
+      keepdims=True,
+      initial=-jnp.inf,
+  )
+  p_max = jnp.max(
+      jnp.where(active, target_logits, -jnp.inf),
+      axis=axis,
+      keepdims=True,
+      initial=-jnp.inf,
+  )
+  has_nan_kl = (
+      jnp.isnan(q_max)
+      | jnp.isnan(p_max)
+      | (any_active & (jnp.isinf(q_max) | jnp.isinf(p_max)))
+  )
+  has_inf_kl = jnp.any(valid_p & q_neg_inf, axis=axis, keepdims=True)
+
+  q_shifted = jnp.where(
+      valid_q, logits - jnp.where(jnp.isfinite(q_max), q_max, 0.0), -jnp.inf
+  )
+  exp_q = jnp.exp(q_shifted)
+  sum_exp_q = jnp.sum(exp_q, axis=axis, keepdims=True)
+  safe_sum_exp_q = jnp.where(sum_exp_q > 0.0, sum_exp_q, 1.0)
+  log_q = q_shifted - jnp.log(safe_sum_exp_q)
+  q = exp_q / safe_sum_exp_q
+
+  p_shifted = jnp.where(
+      valid_p,
+      target_logits - jnp.where(jnp.isfinite(p_max), p_max, 0.0),
+      -jnp.inf,
+  )
+  exp_p = jnp.exp(p_shifted)
+  sum_exp_p = jnp.sum(exp_p, axis=axis, keepdims=True)
+  safe_sum_exp_p = jnp.where(sum_exp_p > 0.0, sum_exp_p, 1.0)
+  log_p_ref = p_shifted - jnp.log(safe_sum_exp_p)
+  p_ref = exp_p / safe_sum_exp_p
+
+  # Compute log_ratio = log(p / q) directly from unshifted logit differences
+  # (target_logits - logits) when close so small non-max perturbations are not
+  # rounded away by max-shifting; fall back to log_p_ref - log_q otherwise.
+  d_raw = jnp.where(valid_both, target_logits - logits, 0.0)
+  q_max_both = jnp.max(
+      jnp.where(valid_both, logits, -jnp.inf),
+      axis=axis,
+      keepdims=True,
+      initial=-jnp.inf,
+  )
+  d_ref = jnp.max(
+      jnp.where(valid_both & (logits == q_max_both), d_raw, -jnp.inf),
+      axis=axis,
+      keepdims=True,
+      initial=-jnp.inf,
+  )
+  delta = jnp.where(valid_both, d_raw - d_ref, -jnp.inf)
+  delta_max = jnp.max(delta, axis=axis, keepdims=True, initial=-jnp.inf)
+  can_use_expm1 = jnp.isfinite(d_ref) & (delta_max <= 1.0)
+  safe_delta = jnp.where(valid_both & can_use_expm1, delta, 0.0)
+  e_sum = jnp.sum(
+      q * jnp.where(valid_both, jnp.expm1(safe_delta), -1.0),
+      axis=axis,
+      where=valid_q,
+      keepdims=True,
+  )
+  # Gate log1p(e_sum) on e_sum > -0.5 so rounding e_sum to -1 (e.g. bf16)
+  # falls back cleanly to log_p_ref - log_q instead of blowing up.
+  use_expm1 = can_use_expm1 & (e_sum > -0.5)
+  log_ratio_small = delta - jnp.log1p(jnp.where(use_expm1, e_sum, 0.0))
+  log_ratio_large = log_p_ref - log_q
+  log_ratio = jnp.where(
+      valid_both,
+      jnp.where(use_expm1, log_ratio_small, log_ratio_large),
+      -jnp.inf,
+  )
+  p = jnp.where(
+      use_expm1,
+      jnp.exp(
+          jnp.where(valid_both & use_expm1, log_q + log_ratio_small, -jnp.inf)
+      ),
+      p_ref,
+  )
+
+  # Evaluate KL = sum_i p_i * (expm1(-log_ratio_i) - (-log_ratio_i)) >= 0
+  # with the Horner series for |log_ratio| < 0.5 and p * (log_ratio - 1) + q
+  # outside to avoid exp overflow when q is tiny.
+  small_ratio = valid_both & (jnp.abs(log_ratio) < 0.5)
+  safe_ratio_small = jnp.where(small_ratio, log_ratio, 0.0)
+  series_term = p * _expm1_minus_x_small(-safe_ratio_small)
+  safe_ratio_large = jnp.where(p == 0.0, 0.0, log_ratio)
+  large_term = p * (safe_ratio_large - 1.0) + q
+  kl_keepdims = jnp.sum(
+      jnp.where(small_ratio, series_term, large_term),
+      axis=axis,
+      where=valid_q,
+      keepdims=True,
+  )
+  kl_keepdims = jnp.where(
+      has_nan_kl, jnp.nan, jnp.where(has_inf_kl, jnp.inf, kl_keepdims)
+  )
+  kl = (
+      jnp.reshape(kl_keepdims, ())
+      if axis is None
+      else jnp.squeeze(kl_keepdims, axis=axis)
+  )
+
+  bad_kl = ~jnp.isfinite(kl_keepdims)
+  safe_kl = jnp.where(bad_kl, 0.0, kl_keepdims)
+  d_logits_valid = jnp.where(
+      valid_q,
+      jnp.where(small_ratio, -q * jnp.expm1(safe_ratio_small), q - p),
+      0.0,
+  )
+  d_target_valid = jnp.where(valid_q, p * (safe_ratio_large - safe_kl), 0.0)
+  d_logits = jnp.where(active, jnp.where(bad_kl, jnp.nan, d_logits_valid), 0.0)
+  d_target_logits = jnp.where(
+      active, jnp.where(bad_kl, jnp.nan, d_target_valid), 0.0
+  )
+  return kl, d_logits, d_target_logits
+
+
+@functools.partial(jax.custom_jvp, nondiff_argnums=(2,))
+def _kl_divergence_with_logits_impl(
+    logits: jax.Array,
+    target_logits: jax.Array,
+    axis: Union[int, tuple[int, ...], None],
+    where: Union[jax.Array, None],
+) -> jax.Array:
+  """Custom-JVP implementation of `kl_divergence_with_logits`."""
+  kl, _, _ = _kl_with_logits_core(logits, target_logits, axis, where)
+  return kl
+
+
+@_kl_divergence_with_logits_impl.defjvp
+def _kl_divergence_with_logits_jvp(axis, primals, tangents):
+  """Analytic JVP for `_kl_divergence_with_logits_impl`."""
+  logits, target_logits, where = primals
+  logits_dot, target_logits_dot, _ = tangents
+  kl, d_logits, d_target_logits = _kl_with_logits_core(
+      logits, target_logits, axis, where
+  )
+  kl_dot = jnp.sum(
+      d_logits * logits_dot + d_target_logits * target_logits_dot,
+      axis=axis,
+      where=where,
+  )
+  return kl, kl_dot
+
+
+def kl_divergence_with_logits(
+    logits: jax.typing.ArrayLike,
+    target_logits: jax.typing.ArrayLike,
+    axis: Union[int, tuple[int, ...], None] = -1,
+    where: Union[jax.typing.ArrayLike, None] = None,
+) -> jax.Array:
+  """Computes ``KL(softmax(target_logits) || softmax(logits))`` from logits.
+
+  Unlike computing ``kl_divergence(log_softmax(logits),
+  softmax(target_logits))``,
+  this function operates directly on unnormalized logits using a non-negative
+  decomposition and analytic gradients. This avoids catastrophic cancellation
+  (including negative KL values) when distributions are close, input rounding
+  errors from materializing probabilities, and softmax cancellation in the
+  backward pass when ``logits`` and ``target_logits`` coincide.
+
+  Args:
+    logits: Unnormalized log-probabilities of the predicted distribution.
+    target_logits: Unnormalized log-probabilities of the target distribution.
+    axis: Axis or axes along which to compute.
+    where: Elements to include in the computation.
+
+  Returns:
+    Non-negative Kullback-Leibler divergence of predicted distribution from
+    target distribution.
+  """
+  utils.check_subdtype(logits, jnp.floating)
+  utils.check_subdtype(target_logits, jnp.floating)
+  logits_arr, target_logits_arr = jnp.broadcast_arrays(
+      jnp.asarray(logits), jnp.asarray(target_logits)
+  )
+  dtype = jnp.result_type(logits_arr, target_logits_arr)
+  logits_arr = logits_arr.astype(dtype)
+  target_logits_arr = target_logits_arr.astype(dtype)
+  if where is None:
+    where_arr = None
+  else:
+    where_arr = jnp.broadcast_to(
+        jnp.asarray(where, dtype=jnp.bool_), logits_arr.shape
+    )
+  return _kl_divergence_with_logits_impl(
+      logits_arr, target_logits_arr, axis, where_arr
+  )
+
+
 def _pointwise_generalized_kl(
     log_predictions: jax.Array,
     targets: jax.Array,
