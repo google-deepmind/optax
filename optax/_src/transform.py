@@ -1311,10 +1311,15 @@ def scale_by_novograd(
     nu = jax.tree.map(lambda p: jnp.asarray(0.0, dtype=p.dtype), params)
     return ScaleByNovogradState(count=jnp.zeros([], jnp.int32), mu=mu, nu=nu)
 
+  callable_weight_decay = callable(weight_decay)
+
   def nu_addition(grads):
     return jnp.linalg.norm(grads) ** 2
 
   def mu_addition(grads, params, nu, weight_decay):
+    if callable_weight_decay:
+      # Keep the dtype of the parameters, as with a constant weight decay.
+      weight_decay = jnp.asarray(weight_decay, params.dtype)
     return grads / (jnp.sqrt(nu + eps_root) + eps) + weight_decay * params
 
   def init_nu(grads, nu):
@@ -1365,7 +1370,14 @@ def scale_by_novograd(
 class ScaleByOptimisticGradientState(NamedTuple):
   is_initial_step: jax.typing.ArrayLike
   previous_gradient: base.Updates
-  count: jax.typing.ArrayLike = 0  # shape=(), dtype=jnp.int32.
+
+
+class ScaleByScheduledOptimisticGradientState(NamedTuple):
+  """State for optimistic gradients whose `alpha` or `beta` is a schedule."""
+
+  is_initial_step: jax.typing.ArrayLike
+  previous_gradient: base.Updates
+  count: jax.typing.ArrayLike  # shape=(), dtype=jnp.int32.
 
 
 def scale_by_optimistic_gradient(
@@ -1387,11 +1399,18 @@ def scale_by_optimistic_gradient(
     A :class:`optax.GradientTransformation` object.
   """
 
+  scheduled = callable(alpha) or callable(beta)
+
   def init_fn(params):
+    if scheduled:
+      return ScaleByScheduledOptimisticGradientState(
+          is_initial_step=jnp.array(True),
+          previous_gradient=optax.tree.zeros_like(params),
+          count=jnp.zeros([], jnp.int32),
+      )
     return ScaleByOptimisticGradientState(
         is_initial_step=jnp.array(True),
         previous_gradient=optax.tree.zeros_like(params),
-        count=jnp.zeros([], jnp.int32),
     )
 
   def update_fn(updates, state, params=None):
@@ -1404,15 +1423,26 @@ def scale_by_optimistic_gradient(
       # current gradient instead.
       # https://github.com/google-deepmind/optax/issues/1082
       prev_grad = jnp.where(state.is_initial_step, grad, prev_grad)
-      return (alpha_t + beta_t) * grad - beta_t * prev_grad
+      a, b = alpha_t, beta_t
+      if scheduled:
+        # Keep the dtype of the gradient, as with constant coefficients.
+        a = a if not callable(alpha) else jnp.asarray(a, grad.dtype)
+        b = b if not callable(beta) else jnp.asarray(b, grad.dtype)
+      return (a + b) * grad - b * prev_grad
 
     new_updates = jax.tree.map(f, updates, state.previous_gradient)
 
-    new_state = ScaleByOptimisticGradientState(
-        is_initial_step=jnp.array(False),
-        previous_gradient=updates,
-        count=numerics.safe_increment(state.count),
-    )
+    if scheduled:
+      new_state = ScaleByScheduledOptimisticGradientState(
+          is_initial_step=jnp.array(False),
+          previous_gradient=updates,
+          count=numerics.safe_increment(state.count),
+      )
+    else:
+      new_state = ScaleByOptimisticGradientState(
+          is_initial_step=jnp.array(False),
+          previous_gradient=updates,
+      )
 
     return new_updates, new_state
 

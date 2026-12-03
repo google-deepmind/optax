@@ -204,6 +204,68 @@ class TransformTest(parameterized.TestCase):
       updates, state = jax.jit(scheduled.update)(grads, state, params)
       test_utils.assert_trees_all_close(updates, expected)
 
+  def test_scale_by_optimistic_gradient_constant_state_unchanged(self):
+    state = transform.scale_by_optimistic_gradient(alpha=1.0, beta=0.5).init(
+        jnp.zeros(2)
+    )
+    self.assertIsInstance(state, transform.ScaleByOptimisticGradientState)
+    self.assertEqual(
+        transform.ScaleByOptimisticGradientState._fields,
+        ('is_initial_step', 'previous_gradient'),
+    )
+
+  @parameterized.parameters(
+      (lambda c: c + 1.0, 0.5),
+      (1.0, lambda c: 2.0 * c + 1.0),
+  )
+  def test_scale_by_optimistic_gradient_mixed_schedules(self, alpha, beta):
+    opt = transform.scale_by_optimistic_gradient(alpha=alpha, beta=beta)
+    state = opt.init(jnp.asarray(10.0))
+    self.assertIsInstance(
+        state, transform.ScaleByScheduledOptimisticGradientState
+    )
+    a = lambda c: alpha(c) if callable(alpha) else alpha
+    b = lambda c: beta(c) if callable(beta) else beta
+    g0, g1 = jnp.asarray(2.0), jnp.asarray(3.0)
+    u0, state = jax.jit(opt.update)(g0, state)
+    u1, _ = jax.jit(opt.update)(g1, state)
+    test_utils.assert_trees_all_close(u0, a(0) * g0)
+    test_utils.assert_trees_all_close(u1, (a(1) + b(1)) * g1 - b(1) * g0)
+
+  @parameterized.named_parameters(
+      ('novograd', lambda s: alias.novograd(0.1, b1=0.9, weight_decay=s)),
+      (
+          'optimistic',
+          lambda s: alias.optimistic_gradient_descent(0.1, alpha=s, beta=s),
+      ),
+  )
+  def test_schedules_bfloat16_scan(self, make_opt):
+    opt = make_opt(lambda c: 0.1 * (c + 1))
+    params = jnp.ones(3, jnp.bfloat16)
+
+    def step(carry, _):
+      params, state = carry
+      grads = jnp.full_like(params, 0.5)
+      updates, state = opt.update(grads, state, params)
+      return (update.apply_updates(params, updates), state), None
+
+    (params, _), _ = jax.lax.scan(step, (params, opt.init(params)), None, 3)
+    self.assertEqual(params.dtype, jnp.bfloat16)
+
+  def test_novograd_weight_decay_schedule_nonzero_b1(self):
+    params = jnp.asarray([1.0, -2.0])
+    grads = jnp.asarray([0.5, 0.25])
+    schedule = lambda count: 0.1 * (count + 1)
+    opt = transform.scale_by_novograd(b1=0.9, weight_decay=schedule)
+    state = opt.init(params)
+    u, state = opt.update(grads, state, params)
+    mu0 = grads / (jnp.linalg.norm(grads) + 1e-8) + 0.1 * params
+    test_utils.assert_trees_all_close(u, mu0)
+    u, _ = opt.update(grads, state, params)
+    nu = 0.25 * jnp.linalg.norm(grads) ** 2 + 0.75 * jnp.linalg.norm(grads) ** 2
+    mu1 = 0.9 * mu0 + grads / (jnp.sqrt(nu) + 1e-8) + 0.2 * params
+    test_utils.assert_trees_all_close(u, mu1, rtol=1e-5)
+
   def test_lion_modes_variants(self):
     updates = jnp.array([0.2, -2.0, 0.5, -0.8])
     b1 = 0.5
