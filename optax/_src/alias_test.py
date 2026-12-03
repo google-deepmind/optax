@@ -219,6 +219,54 @@ class AliasTest(parameterized.TestCase):
           compilation_logs, 'Optimizer recompiles on second call to "update".'
       )
 
+  @parameterized.parameters(False, True)
+  def test_adabelief_rectification(self, nesterov):
+    b1, b2 = 0.5, 0.9
+    learning_rate = 0.1
+    params = {'w': jnp.ones(2)}
+    grads = {'w': jnp.arange(1., 17.).reshape(8, 2) / 8.}
+    standard = alias.adabelief(learning_rate, b1, b2, nesterov=nesterov)
+    rectified = alias.adabelief(
+        learning_rate, b1, b2, nesterov=nesterov, rectify=True
+    )
+
+    def run(optimizer):
+      def step(state, grad):
+        updates, state = optimizer.update(grad, state, params)
+        return state, updates
+
+      return jax.lax.scan(step, optimizer.init(params), grads)
+
+    standard_state, standard_updates = run(standard)
+    rectified_state, actual = run(rectified)
+    test_utils.assert_trees_all_close(rectified_state, standard_state)
+
+    rho_inf = 2. / (1. - b2) - 1.
+    mu = jnp.zeros_like(params['w'])
+    expected = []
+    for count, (grad, standard_update) in enumerate(
+        zip(grads['w'], standard_updates['w']), start=1
+    ):
+      mu = b1 * mu + (1. - b1) * grad
+      rho = rho_inf - 2. * count * b2**count / (1. - b2**count)
+      if rho < 5.:
+        if nesterov:
+          mu_hat = b1 * mu / (1. - b1**(count + 1))
+          mu_hat += (1. - b1) * grad / (1. - b1**count)
+        else:
+          mu_hat = mu / (1. - b1**count)
+        expected.append(-learning_rate * mu_hat)
+      else:
+        ratio = (
+            (rho - 4.) * (rho - 2.) * rho_inf
+            / ((rho_inf - 4.) * (rho_inf - 2.) * rho)
+        )
+        expected.append(ratio**0.5 * standard_update)
+
+    test_utils.assert_trees_all_close(
+        actual['w'], jnp.stack(expected), rtol=1e-5
+    )
+
   @parameterized.product(_OPTIMIZERS_UNDER_TEST)
   def test_optimizers_accept_extra_args(self, opt_name, opt_kwargs):
     opt = _get_opt(self, opt_name)(**opt_kwargs)
