@@ -26,6 +26,9 @@ from optax.contrib._ademamix import ScaleBySimplifiedAdEMAMixState
 from optax.contrib._ademamix import simplified_ademamix
 from optax.contrib._adopt import adopt
 from optax.contrib._adopt import scale_by_adopt
+from optax.contrib._aggmo import aggmo
+from optax.contrib._aggmo import scale_by_aggmo
+from optax.contrib._aggmo import ScaleByAggMoState
 from optax.contrib._cocob import cocob
 from optax.contrib._cocob import COCOBState
 from optax.contrib._cocob import scale_by_cocob
