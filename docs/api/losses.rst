@@ -18,6 +18,7 @@ Losses
     huber_loss
     kl_divergence
     kl_divergence_with_log_targets
+    kl_divergence_with_logits
     l2_loss
     log_cosh
     make_fenchel_young_loss
