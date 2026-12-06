@@ -211,6 +211,129 @@ class BacktrackingLinesearchTest(parameterized.TestCase):
     test_utils.assert_trees_all_close(
         final_params, params, atol=1e-2, rtol=1e-2)
 
+  @staticmethod
+  def _complex_quadratic(z):
+    return jnp.sum(jnp.real(z * jnp.conj(z)))
+
+  @parameterized.named_parameters(
+      ('complex64', jnp.complex64), ('complex128', jnp.complex128)
+  )
+  def test_complex_quadratic_convergence(self, dtype):
+    if dtype == jnp.complex128 and jax.default_backend() == 'tpu':
+      self.skipTest('TPU backend does not support complex128')
+    with utils.x64_precision(dtype == jnp.complex128):
+      fun = self._complex_quadratic
+      params = jnp.array([1j, 1 + 2j], dtype=dtype)
+      opt = _linesearch.scale_by_backtracking_linesearch(
+          max_backtracking_steps=5
+      )
+      state = opt.init(params)
+      update_fn = jax.jit(functools.partial(opt.update, value_fn=fun))
+      value_and_grad = jax.value_and_grad(fun)
+      value, grad = value_and_grad(params)
+      for _ in range(32):
+        grad = optax.tree.conj(grad)
+        updates, state = update_fn(-grad, state, params, value=value, grad=grad)
+        params = update.apply_updates(params, updates)
+        next_value, grad = value_and_grad(params)
+        self.assertLessEqual(next_value, value)
+        value = next_value
+      test_utils.assert_trees_all_close(
+          params, jnp.zeros_like(params), atol=1e-6
+      )
+
+  def test_complex_sufficient_decrease(self):
+    fun = self._complex_quadratic
+    params = jnp.array([1j])
+    init_value, grad = jax.value_and_grad(fun)(params)
+    grad = optax.tree.conj(grad)
+    descent_dir = -grad
+    slope_rtol, rtol, atol = 0.2, 1e-4, 1e-6
+    opt = _linesearch.scale_by_backtracking_linesearch(
+        max_backtracking_steps=5,
+        slope_rtol=slope_rtol,
+        increase_factor=1.05,
+        max_learning_rate=1.05,
+        rtol=rtol,
+        atol=atol,
+    )
+    updates, state = opt.update(
+        descent_dir, opt.init(params), params, value=init_value, grad=grad,
+        value_fn=fun
+    )
+    final_value = fun(update.apply_updates(params, updates))
+    final_lr = optax.tree.get(state, 'learning_rate')
+    decrease_error = optax.tree.get(state, 'decrease_error')
+    slope = jnp.real(jnp.vdot(descent_dir, grad))
+    self.assertEqual(decrease_error, 0.0)
+    self.assertLessEqual(final_value, init_value)
+    self.assertLess(final_lr, 1.05)
+    bound = (1 + rtol) * init_value + slope_rtol * final_lr * slope + atol
+    self.assertLessEqual(final_value, bound)
+
+  @parameterized.named_parameters(('sgd', 'sgd'), ('lbfgs', 'lbfgs'))
+  def test_complex_matches_real_trajectory(self, optimizer):
+    mat = jnp.array([[1, -2], [3, 4], [-4 + 2j, 5 - 3j], [-2 - 2j, 6]])
+
+    def f_complex(z):
+      return jnp.sum(jnp.abs(mat @ z) ** 1.5)
+
+    def to_complex(x):
+      return x[0] + 1j * x[1]
+
+    def f_real(x):
+      return f_complex(to_complex(x))
+
+    linesearch = _linesearch.scale_by_backtracking_linesearch(
+        max_backtracking_steps=30, slope_rtol=0.5
+    )
+    if optimizer == 'sgd':
+      opt = combine.chain(alias.sgd(1.0), linesearch)
+    else:
+      opt = alias.lbfgs(linesearch=linesearch)
+
+    @functools.partial(jax.jit, static_argnames=('fun',))
+    def step(params, state, fun):
+      value, grad = jax.value_and_grad(fun)(params)
+      grad = optax.tree.conj(grad)
+      updates, state = opt.update(
+          grad, state, params, value=value, grad=grad, value_fn=fun
+      )
+      return update.apply_updates(params, updates), state
+
+    z = jnp.array([1 - 1j, 1j])
+    x = jnp.stack((z.real, z.imag))
+    complex_state, real_state = opt.init(z), opt.init(x)
+    for _ in range(5):
+      z, complex_state = step(z, complex_state, f_complex)
+      x, real_state = step(x, real_state, f_real)
+      test_utils.assert_trees_all_close(z, to_complex(x), atol=1e-5, rtol=1e-5)
+
+  def test_complex_recycling_value_and_grad(self):
+    fun = self._complex_quadratic
+
+    def fake_fun(_):
+      return 1.0
+
+    params = jnp.array([2j])
+    opt = _linesearch.scale_by_backtracking_linesearch(
+        max_backtracking_steps=5, slope_rtol=0.5, store_grad=True
+    )
+    state = opt.init(params)
+    update_fn = jax.jit(functools.partial(opt.update, value_fn=fun))
+    value_and_grad = _linesearch.value_and_grad_from_state(fun)
+    value, grad = value_and_grad(params, state=state)
+    cached_value_and_grad = _linesearch.value_and_grad_from_state(fake_fun)
+    for _ in range(8):
+      grad = optax.tree.conj(grad)
+      updates, state = update_fn(-grad, state, params, value=value, grad=grad)
+      params = update.apply_updates(params, updates)
+      value, grad = cached_value_and_grad(params, state=state)
+      test_utils.assert_trees_all_close(
+          (value, grad), jax.value_and_grad(fun)(params), atol=1e-6
+      )
+    test_utils.assert_trees_all_close(params, jnp.zeros_like(params), atol=1e-6)
+
   def test_recycling_value_and_grad(self):
     # A vmap or a pmap makes the cond in value_and_state_from_grad
     # become a select and in that case this code cannot be optimal.
