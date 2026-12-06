@@ -836,6 +836,9 @@ def kl_divergence_with_logits(
   errors from materializing probabilities, and softmax cancellation in the
   backward pass when ``logits`` and ``target_logits`` coincide.
 
+  Computation uses at least float32 precision. The output retains the common
+  dtype of the input logits.
+
   Args:
     logits: Unnormalized log-probabilities of the predicted distribution.
     target_logits: Unnormalized log-probabilities of the target distribution.
@@ -852,8 +855,7 @@ def kl_divergence_with_logits(
       jnp.asarray(logits), jnp.asarray(target_logits)
   )
   dtype = jnp.result_type(logits_arr, target_logits_arr)
-  logits_arr = logits_arr.astype(dtype)
-  target_logits_arr = target_logits_arr.astype(dtype)
+  compute_dtype = jnp.promote_types(dtype, jnp.float32)
   if where is None:
     where_arr = None
   else:
@@ -861,8 +863,11 @@ def kl_divergence_with_logits(
         jnp.asarray(where, dtype=jnp.bool_), logits_arr.shape
     )
   return _kl_divergence_with_logits_impl(
-      logits_arr, target_logits_arr, axis, where_arr
-  )
+      logits_arr.astype(compute_dtype),
+      target_logits_arr.astype(compute_dtype),
+      axis,
+      where_arr,
+  ).astype(dtype)
 
 
 def _pointwise_generalized_kl(

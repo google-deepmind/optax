@@ -1253,6 +1253,26 @@ class KLDivergenceWithLogitsTest(parameterized.TestCase):
     finally:
       jax.config.update('jax_enable_x64', old_x64)
 
+  @parameterized.parameters(jnp.bfloat16, jnp.float16)
+  def test_low_precision_matches_float32_compute(self, dtype):
+    logits = jnp.array([4.0, 0.1, -2.0, 1.5], dtype=dtype)
+    targets = jnp.array([4.125, 0.3, -1.75, 1.375], dtype=dtype)
+    value_and_grad = jax.jit(
+        jax.value_and_grad(
+            _classification.kl_divergence_with_logits, argnums=(0, 1)
+        )
+    )
+
+    actual = value_and_grad(logits, targets)
+    expected = value_and_grad(
+        logits.astype(jnp.float32), targets.astype(jnp.float32)
+    )
+    for actual_leaf, expected_leaf in zip(
+        jax.tree.leaves(actual), jax.tree.leaves(expected)
+    ):
+      self.assertEqual(actual_leaf.dtype, dtype)
+      np.testing.assert_array_equal(actual_leaf, expected_leaf.astype(dtype))
+
   def test_non_floating_inputs_raise(self):
     f32 = jnp.array([0.0, 1.0], dtype=jnp.float32)
     i32 = jnp.array([0, 1], dtype=jnp.int32)
