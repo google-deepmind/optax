@@ -759,9 +759,17 @@ def ctc_loss_with_forward_probs(
         f' {batchsize_of_labels}.'
     )
 
-  # Padded frames are ignored, including when every padded logit is -inf.
-  logits = jnp.where(jnp.asarray(logit_paddings)[..., None] != 0, 0.0, logits)
-  logprobs = jax.nn.log_softmax(logits)
+  # Gather only the label and blank logits and normalize them with logsumexp,
+  # so the (B, T, K) log-probabilities are not materialized. Normalize in at
+  # least float32, because logits - logsumexp in a 16-bit type loses more
+  # precision than log_softmax. Padded frames are ignored, including when
+  # every padded logit is -inf.
+  logits = jnp.asarray(logits)
+  dtype = jnp.promote_types(logits.dtype, jnp.float32)
+  pad_frame = (jnp.asarray(logit_paddings) != 0)[..., None]  # [B, T, 1]
+  logsumexp = jax.nn.logsumexp(
+      jnp.where(pad_frame, 0.0, logits).astype(dtype), axis=-1, keepdims=True
+  )  # [B, T, 1]
   labellens = maxlabellen - jnp.sum(label_paddings, axis=1).astype(jnp.int32)
 
   # repeat[b, n] == 1.0 when label[b, n] == label[b, n+1].
@@ -769,18 +777,30 @@ def ctc_loss_with_forward_probs(
   repeat = (labels[:, :-1] == labels[:, 1:]).astype(jnp.float32)
   repeat = jnp.pad(repeat, ((0, 0), (0, 1)))
 
-  logprobs_phi = logprobs[:, :, blank_id : blank_id + 1]  # [B, T, 1]
+  logprobs_phi = jnp.where(
+      pad_frame,
+      0.0,
+      logits[:, :, blank_id : blank_id + 1].astype(dtype) - logsumexp,
+  )  # [B, T, 1]
   logprobs_phi = jnp.transpose(logprobs_phi, (1, 0, 2))  # [T, B, 1]
 
   # Gather instead of multiplying by one-hot labels: an unrelated class with
   # log-probability -inf would otherwise contribute 0 * -inf = NaN.
   # Preserve the zero contribution of out-of-range labels used for padding.
-  label_indices = jnp.where(
-      jnp.asarray(labels) < 0, jnp.int32(num_classes), labels
-  )
+  # Compare in int32 so that num_classes cannot overflow a narrow label dtype.
+  labels = jnp.asarray(labels).astype(jnp.int32)
+  valid = (labels >= 0) & (labels < num_classes)  # out-of-range labels emit 0
   logprobs_emit = jnp.take_along_axis(
-      logprobs, label_indices[:, None, :], axis=-1, fill_value=0.0
+      logits,
+      jnp.where(valid, labels, 0)[:, None, :],
+      axis=-1,
+      mode='promise_in_bounds',
   )  # [B, T, N]
+  logprobs_emit = jnp.where(
+      valid[:, None, :] & ~pad_frame,
+      logprobs_emit.astype(dtype) - logsumexp,
+      0.0,
+  )
   logprobs_emit = jnp.transpose(logprobs_emit, (1, 0, 2))  # [T, B, N]
 
   logalpha_phi_init = (
@@ -789,47 +809,50 @@ def ctc_loss_with_forward_probs(
   logalpha_phi_init = logalpha_phi_init.at[:, 0].set(0.0)
   logalpha_emit_init = jnp.ones((batchsize, maxlabellen)) * log_epsilon
 
-  def logaddexp(x, y):
-    # Unreachable states have zero probability and must not contribute NaN
-    # gradients through logaddexp(-inf, -inf) to reachable final states.
-    both_zero = jnp.isneginf(x) & jnp.isneginf(y)
-    x = jnp.where(both_zero, 0.0, x)
-    y = jnp.where(both_zero, 0.0, y)
-    return jnp.where(both_zero, -jnp.inf, jnp.logaddexp(x, y))
+  # Floor masked log-probabilities at log_epsilon, like unreachable states.
+  # Every value in the recursion is then finite, so logaddexp never sees
+  # (-inf, -inf) and cannot give NaN gradients. The floor uses the dtype of
+  # the recursion, because log_epsilon can overflow to -inf in float16.
+  floor = jnp.asarray(log_epsilon, logalpha_emit_init.dtype)
+  logprobs_emit = jnp.maximum(logprobs_emit, floor)
+  logprobs_phi = jnp.maximum(logprobs_phi, floor)
 
   def update_phi_score(phi, added_score):
     # Update `phi[:, 1:]`` with adding `added_score` in log space.
     return jnp.concatenate(
-        [phi[:, :1], logaddexp(phi[:, 1:], added_score)], axis=-1
+        [phi[:, :1], jnp.logaddexp(phi[:, 1:], added_score)], axis=-1
     )
+
+  # Transition penalties do not change over time.
+  log_epsilon_if_repeat = log_epsilon * repeat
+  log_epsilon_if_not_repeat = log_epsilon * (1.0 - repeat)
 
   def loop_body(prev, x):
     prev_phi, prev_emit = prev
     # emit-to-phi epsilon transition, except if the next label is repetition
     prev_phi_orig = prev_phi
-    prev_phi = update_phi_score(prev_phi, prev_emit + log_epsilon * repeat)
+    prev_phi = update_phi_score(prev_phi, prev_emit + log_epsilon_if_repeat)
 
     logprob_emit, logprob_phi, pad = x
 
     # phi-to-emit transition
-    next_emit = logaddexp(
+    next_emit = jnp.logaddexp(
         prev_phi[:, :-1] + logprob_emit, prev_emit + logprob_emit
     )
     # self-loop transition
     next_phi = prev_phi + logprob_phi
     # emit-to-phi blank transition only when the next label is repetition
     next_phi = update_phi_score(
-        next_phi, prev_emit + logprob_phi + log_epsilon * (1.0 - repeat)
+        next_phi, prev_emit + logprob_phi + log_epsilon_if_not_repeat
     )
 
-    pad = pad.reshape((batchsize, 1))
-    next_emit = jnp.where(pad != 0, prev_emit, next_emit)
-    next_phi = jnp.where(pad != 0, prev_phi_orig, next_phi)
+    next_emit = jnp.where(pad, prev_emit, next_emit)
+    next_phi = jnp.where(pad, prev_phi_orig, next_phi)
 
     return (next_phi, next_emit), (next_phi, next_emit)
 
   # pyrefly: ignore [missing-attribute]
-  xs = (logprobs_emit, logprobs_phi, logit_paddings.transpose((1, 0)))
+  xs = (logprobs_emit, logprobs_phi, jnp.transpose(pad_frame, (1, 0, 2)))
   _, (logalpha_phi, logalpha_emit) = jax.lax.scan(
       loop_body, (logalpha_phi_init, logalpha_emit_init), xs
   )
