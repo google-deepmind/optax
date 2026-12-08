@@ -531,8 +531,8 @@ def poly_loss_cross_entropy(
   utils.check_subdtype(labels, jnp.floating)
   dtype = jnp.result_type(logits, labels)
   compute_dtype = jnp.float32 if jnp.finfo(dtype).bits < 32 else dtype
-  logits_comp = logits.astype(compute_dtype)
-  labels_comp = labels.astype(compute_dtype)
+  logits_comp = jnp.asarray(logits, dtype=compute_dtype)
+  labels_comp = jnp.asarray(labels, dtype=compute_dtype)
 
   p = jax.nn.softmax(logits_comp, axis=axis, where=where)
   one_minus_pt = jnp.sum(labels_comp * (1 - p), axis=axis, where=where)
