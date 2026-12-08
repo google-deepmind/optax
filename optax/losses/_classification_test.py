@@ -1255,8 +1255,11 @@ class KLDivergenceWithLogitsTest(parameterized.TestCase):
 
   @parameterized.parameters(jnp.bfloat16, jnp.float16)
   def test_low_precision_matches_float32_compute(self, dtype):
-    logits = jnp.array([4.0, 0.1, -2.0, 1.5], dtype=dtype)
-    targets = jnp.array([4.125, 0.3, -1.75, 1.375], dtype=dtype)
+    rng = np.random.default_rng(42)
+    targets = jnp.asarray(3.0 * rng.normal(size=1024), dtype=dtype)
+    logits = jnp.asarray(
+        targets.astype(jnp.float32) + rng.normal(size=1024), dtype=dtype
+    )
     value_and_grad = jax.jit(
         jax.value_and_grad(
             _classification.kl_divergence_with_logits, argnums=(0, 1)
