@@ -637,6 +637,81 @@ class GeneralizedKLDivergenceTest(parameterized.TestCase):
     y = _classification.generalized_kl_divergence(self.log_ps[0], self.qs[0])
     np.testing.assert_allclose(x, y, atol=1e-4)
 
+  def test_near_equality_nonnegative_and_accurate(self):
+    targets = jnp.array([0.2, 0.3, 0.5], dtype=jnp.float32)
+    delta = jnp.array([1e-4, -1e-4, 5e-5], dtype=jnp.float32)
+    log_preds = jnp.log(targets) + delta
+    val, (g_pred, g_tgt) = jax.jit(
+        jax.value_and_grad(
+            _classification.generalized_kl_divergence, argnums=(0, 1)
+        )
+    )(log_preds, targets)
+    self.assertGreater(float(val), 0.0)
+    t64 = np.asarray(targets, dtype=np.float64)
+    d64 = np.asarray(log_preds - jnp.log(targets), dtype=np.float64)
+    np.testing.assert_allclose(
+        d64, np.asarray(delta, dtype=np.float64), rtol=1e-2
+    )
+    ref = np.sum(t64 * (np.expm1(d64) - d64))
+    np.testing.assert_allclose(val, ref, rtol=1e-3, atol=0.0)
+    np.testing.assert_allclose(g_pred, t64 * np.expm1(d64), rtol=1e-3, atol=0.0)
+    np.testing.assert_allclose(g_tgt, -d64, rtol=1e-3, atol=0.0)
+
+    # Second derivative stays finite and matches exp(log_preds).
+    h_pred = jax.grad(
+        lambda lp: jnp.sum(
+            jax.grad(_classification.generalized_kl_divergence)(lp, targets)
+        )
+    )(log_preds)
+    np.testing.assert_allclose(h_pred, np.exp(np.asarray(log_preds)), rtol=1e-3)
+
+    # Large |d| >= 0.5 branch: verify value and both gradients.
+    log_preds_far = jnp.array([0.5, -2.5, 0.2], dtype=jnp.float32)
+    val_far, (g_pred_far, g_tgt_far) = jax.value_and_grad(
+        _classification.generalized_kl_divergence, argnums=(0, 1)
+    )(log_preds_far, targets)
+    lp_far64 = np.asarray(log_preds_far, dtype=np.float64)
+    ref_far = np.sum(t64 * (np.log(t64) - lp_far64) + np.exp(lp_far64) - t64)
+    np.testing.assert_allclose(val_far, ref_far, rtol=1e-4, atol=0.0)
+    np.testing.assert_allclose(
+        g_pred_far, np.exp(lp_far64) - t64, rtol=1e-4, atol=0.0
+    )
+    np.testing.assert_allclose(
+        g_tgt_far, np.log(t64) - lp_far64, rtol=1e-4, atol=0.0
+    )
+
+    # Zero targets (including log_predictions == -inf): exact values and grads.
+    log_preds_z = jnp.array([-1.0, -2.0, -jnp.inf], dtype=jnp.float32)
+    targets_z = jnp.array([0.5, 0.0, 0.0], dtype=jnp.float32)
+    val_z, (g_pred_z, g_tgt_z) = jax.value_and_grad(
+        _classification.generalized_kl_divergence, argnums=(0, 1)
+    )(log_preds_z, targets_z)
+    ref_z = 0.5 * (np.log(0.5) + 1.0) + np.exp(-1.0) - 0.5 + np.exp(-2.0)
+    np.testing.assert_allclose(val_z, ref_z, rtol=1e-5, atol=0.0)
+    np.testing.assert_allclose(
+        g_pred_z, [np.exp(-1.0) - 0.5, np.exp(-2.0), 0.0], rtol=1e-5, atol=0.0
+    )
+    np.testing.assert_allclose(
+        g_tgt_z, [np.log(0.5) + 1.0, 0.0, 0.0], rtol=1e-5, atol=0.0
+    )
+
+    # Low-precision dtypes stay non-negative and finite near equality.
+    for dtype in (jnp.bfloat16, jnp.float16):
+      t_low = targets.astype(dtype)
+      lp_low = jnp.log(t_low) + jnp.array([1e-2, -1e-2, 5e-3], dtype=dtype)
+      val_low = _classification.generalized_kl_divergence(lp_low, t_low)
+      self.assertTrue(bool(jnp.isfinite(val_low)))
+      self.assertGreaterEqual(float(val_low), 0.0)
+
+    # Exact zero value and gradients (w.r.t. both inputs) at equality.
+    exact_log_preds = jnp.log(targets)
+    val_eq, (g_pred_eq, g_tgt_eq) = jax.value_and_grad(
+        _classification.generalized_kl_divergence, argnums=(0, 1)
+    )(exact_log_preds, targets)
+    np.testing.assert_allclose(val_eq, 0.0, atol=0.0)
+    np.testing.assert_allclose(g_pred_eq, 0.0, atol=0.0)
+    np.testing.assert_allclose(g_tgt_eq, 0.0, atol=0.0)
+
 
 class PerceptronTest(parameterized.TestCase):
 
@@ -741,6 +816,18 @@ class KLDivergenceTest(parameterized.TestCase):
     )
     np.testing.assert_allclose(x, y, atol=1e-4)
 
+  def test_zero_target_no_nan(self):
+    log_preds = jnp.array([-1.0, -2.0, -jnp.inf], dtype=jnp.float32)
+    targets = jnp.array([0.5, 0.0, 0.0], dtype=jnp.float32)
+    val, (g_pred, g_tgt) = jax.value_and_grad(
+        _classification.kl_divergence, argnums=(0, 1)
+    )(log_preds, targets)
+    np.testing.assert_allclose(val, 0.5 * (np.log(0.5) + 1.0), rtol=1e-5)
+    np.testing.assert_allclose(g_pred[0], -0.5, rtol=1e-5)
+    np.testing.assert_allclose(g_tgt[0], np.log(0.5) + 2.0, rtol=1e-5)
+    np.testing.assert_array_equal(g_pred[1:], 0.0)
+    np.testing.assert_array_equal(g_tgt[1:], 0.0)
+
 
 class KLDivergenceWithLogTargetsTest(parameterized.TestCase):
 
@@ -800,6 +887,379 @@ class KLDivergenceWithLogTargetsTest(parameterized.TestCase):
         np.moveaxis(targets, axis, -1),
     )
     np.testing.assert_allclose(x, y, atol=1e-4)
+
+  def test_zero_target_probability_no_nan(self):
+    log_preds = jnp.array([-1.0, -2.0, -jnp.inf], dtype=jnp.float32)
+    log_targets = jnp.array([-0.5, -jnp.inf, -jnp.inf], dtype=jnp.float32)
+    val, (g_pred, g_tgt) = jax.value_and_grad(
+        _classification.kl_divergence_with_log_targets, argnums=(0, 1)
+    )(log_preds, log_targets)
+    p0 = np.exp(-0.5)
+    np.testing.assert_allclose(val, p0 * (-0.5 - (-1.0)), rtol=1e-5)
+    np.testing.assert_allclose(g_pred[0], -p0, rtol=1e-5)
+    np.testing.assert_allclose(
+        g_tgt[0], p0 * ((-0.5 - (-1.0)) + 1.0), rtol=1e-5
+    )
+    np.testing.assert_array_equal(g_pred[1:], 0.0)
+    np.testing.assert_array_equal(g_tgt[1:], 0.0)
+
+
+class KLDivergenceWithLogitsTest(parameterized.TestCase):
+
+  def setUp(self):
+    super().setUp()
+    self._vg_sum = jax.jit(
+        jax.value_and_grad(
+            lambda c, a: jnp.sum(
+                _classification.kl_divergence_with_logits(c, a)
+            ),
+            argnums=(0, 1),
+        )
+    )
+    self._vg = jax.jit(
+        jax.value_and_grad(
+            _classification.kl_divergence_with_logits, argnums=(0, 1)
+        )
+    )
+    self._ref_vg = jax.jit(
+        jax.value_and_grad(
+            lambda c, a: _classification.kl_divergence_with_log_targets(
+                jax.nn.log_softmax(c), jax.nn.log_softmax(a)
+            ),
+            argnums=(0, 1),
+        )
+    )
+
+  def _assert_zero_loss_and_grads(self, logits, target_logits):
+    val, (g_pred, g_tgt) = self._vg_sum(logits, target_logits)
+    self.assertEqual(float(val), 0.0)
+    np.testing.assert_array_equal(g_pred, np.zeros_like(g_pred))
+    np.testing.assert_array_equal(g_tgt, np.zeros_like(g_tgt))
+
+  def test_identical_and_shifted_logits_exact_zero(self):
+    rng = np.random.default_rng(0)
+    logits = jnp.asarray(rng.normal(size=(8, 1024)), dtype=jnp.float32)
+    self._assert_zero_loss_and_grads(logits, logits)
+
+    # Exact constant shifts (no rounding when adding shift) also yield exact 0.
+    grid_logits = jnp.round(logits * 8.0) / 8.0
+    for shift in (3.5, -12.0):
+      self._assert_zero_loss_and_grads(grid_logits, grid_logits + shift)
+
+  def test_close_distributions_nonnegative_and_accurate(self):
+    rng = np.random.default_rng(42)
+    logits = jnp.asarray(rng.normal(size=(16, 256)), dtype=jnp.float32)
+    eps = jnp.asarray(rng.normal(size=(16, 256)) * 1e-4, dtype=jnp.float32)
+    target_logits = logits + eps
+    val = jax.jit(_classification.kl_divergence_with_logits)(
+        logits, target_logits
+    )
+    self.assertTrue(bool(jnp.all(val >= 0.0)))
+    c64 = np.asarray(logits, dtype=np.float64)
+    a64 = np.asarray(target_logits, dtype=np.float64)
+    c_shift = c64 - c64.max(-1, keepdims=True)
+    a_shift = a64 - a64.max(-1, keepdims=True)
+    log_q = c_shift - np.log(np.sum(np.exp(c_shift), -1, keepdims=True))
+    log_p = a_shift - np.log(np.sum(np.exp(a_shift), -1, keepdims=True))
+    ref = np.sum(np.exp(log_p) * (log_p - log_q), axis=-1)
+    atol = 2e-9 if jax.default_backend() == 'tpu' else 0.0
+    np.testing.assert_allclose(val, ref, rtol=1e-3, atol=atol)
+
+    # Small non-max perturbation must not be rounded away by max-shifting.
+    c_small = jnp.array([0.1, 16.0], dtype=jnp.float32)
+    a_small = jnp.array([0.1 + 5e-7, 16.0], dtype=jnp.float32)
+    kl_small, (g_pred_s, g_tgt_s) = self._vg(c_small, a_small)
+    c64_s = np.asarray(c_small, dtype=np.float64)
+    a64_s = np.asarray(a_small, dtype=np.float64)
+    q0 = 1.0 / (1.0 + np.exp(c64_s[1] - c64_s[0]))
+    delta_s = a64_s[0] - c64_s[0]
+    ref_small = 0.5 * q0 * (1.0 - q0) * (delta_s**2)
+    ref_g0 = q0 * (1.0 - q0) * delta_s
+    self.assertGreater(float(kl_small), 0.0)
+    np.testing.assert_allclose(kl_small, ref_small, rtol=1e-2, atol=0.0)
+    np.testing.assert_allclose(
+        g_pred_s, np.array([-ref_g0, ref_g0]), rtol=1e-2, atol=0.0
+    )
+    np.testing.assert_allclose(
+        g_tgt_s, np.array([ref_g0, -ref_g0]), rtol=1e-2, atol=0.0
+    )
+
+  def test_bf16_and_f16_extreme_regimes(self):
+    # Deterministic bf16 case where delta_max <= 1 and e_sum = -0.75 <= -0.5,
+    # exercising the fallback away from log1p(e_sum).
+    logits_bf16 = jnp.array([0.0, 0.0, 0.0, 0.0], dtype=jnp.bfloat16)
+    target_bf16 = jnp.array([0.0, -20.0, -20.0, -20.0], dtype=jnp.bfloat16)
+    kl_bf16, (g_pred_bf16, g_tgt_bf16) = self._vg(logits_bf16, target_bf16)
+    np.testing.assert_allclose(kl_bf16, np.log(4.0), rtol=2e-2)
+    np.testing.assert_allclose(
+        g_pred_bf16, jnp.array([-0.75, 0.25, 0.25, 0.25]), rtol=2e-2, atol=1e-2
+    )
+    np.testing.assert_allclose(g_tgt_bf16, jnp.zeros(4), atol=2e-2)
+
+    # Opposite large constant offsets in float16 must not overflow.
+    base = jnp.array([0.0, 1.0], dtype=jnp.float16)
+    self._assert_zero_loss_and_grads(
+        base + jnp.float16(40000.0), base - jnp.float16(40000.0)
+    )
+
+    # Large opposite non-constant float16 logits: [0, -40000] vs [-40000, 0].
+    c_opp = jnp.array([0.0, -40000.0], dtype=jnp.float16)
+    a_opp = jnp.array([-40000.0, 0.0], dtype=jnp.float16)
+    kl_opp, (g_pred_opp, g_tgt_opp) = self._vg(c_opp, a_opp)
+    np.testing.assert_allclose(kl_opp, 40000.0, rtol=1e-2)
+    np.testing.assert_allclose(
+        g_pred_opp, jnp.array([1.0, -1.0]), rtol=1e-2, atol=1e-2
+    )
+    np.testing.assert_allclose(g_tgt_opp, jnp.zeros(2), atol=1e-2)
+
+    # Finite float16 logits where logits - max overflows to -inf: KL = 0.
+    self._assert_zero_loss_and_grads(
+        jnp.array([-35000.0, 35000.0], dtype=jnp.float16),
+        jnp.array([-30000.0, 30000.0], dtype=jnp.float16),
+    )
+
+  def test_extreme_logits_no_overflow_or_nan(self):
+    logits = jnp.array([0.0, 100.0], dtype=jnp.float32)
+    target_logits = jnp.array([100.0, 0.0], dtype=jnp.float32)
+    val, (g_pred, g_tgt) = self._vg(logits, target_logits)
+    np.testing.assert_allclose(val, 100.0, rtol=1e-4)
+    np.testing.assert_allclose(
+        g_pred, jnp.array([-1.0, 1.0]), rtol=1e-4, atol=1e-5
+    )
+    np.testing.assert_allclose(g_tgt, jnp.zeros(2), atol=1e-5)
+
+    # Second-order derivatives must stay finite when use_expm1 is False.
+    hess = jax.jit(
+        jax.jacrev(
+            jax.grad(_classification.kl_divergence_with_logits, argnums=(0, 1)),
+            argnums=(0, 1),
+        )
+    )(logits, target_logits)
+    for row in hess:
+      for block in row:
+        self.assertTrue(bool(jnp.all(jnp.isfinite(block))))
+
+  def test_gradients_match_reference(self):
+    # 1. Small log-ratio regime (|log_ratio| < 0.5) and large log-ratio regime.
+    cases = [
+        (
+            jnp.array([0.4, -0.2, 0.9, -0.5], dtype=jnp.float32),
+            jnp.array([0.3, -0.1, 0.7, -0.4], dtype=jnp.float32),
+        ),
+        (
+            jnp.array([3.0, -2.0, 0.5, -1.5], dtype=jnp.float32),
+            jnp.array([-1.0, 2.5, -0.5, 2.0], dtype=jnp.float32),
+        ),
+    ]
+    for logits, target_logits in cases:
+      _, (g_pred, g_tgt) = self._vg(logits, target_logits)
+      _, (ref_g_pred, ref_g_tgt) = self._ref_vg(logits, target_logits)
+      np.testing.assert_allclose(g_pred, ref_g_pred, rtol=1e-3, atol=1e-4)
+      np.testing.assert_allclose(g_tgt, ref_g_tgt, rtol=1e-3, atol=1e-4)
+
+    # 2. Multi-dimensional with tuple axis and where mask.
+    rng = np.random.default_rng(3)
+    c_nd = jnp.asarray(rng.normal(size=(2, 3, 4)), dtype=jnp.float32)
+    a_nd = jnp.asarray(rng.normal(size=(2, 3, 4)), dtype=jnp.float32)
+    mask = jnp.ones((2, 3, 4), dtype=jnp.bool_).at[0, :, 0].set(False)
+    g_pred_nd, g_tgt_nd = jax.jit(
+        jax.grad(
+            lambda c, a: jnp.sum(
+                _classification.kl_divergence_with_logits(
+                    c, a, axis=(0, 2), where=mask
+                )
+            ),
+            argnums=(0, 1),
+        )
+    )(c_nd, a_nd)
+    ref_g_pred_nd, ref_g_tgt_nd = jax.jit(
+        jax.grad(
+            lambda c, a: jnp.sum(
+                _classification.kl_divergence_with_log_targets(
+                    jax.nn.log_softmax(c, axis=(0, 2), where=mask),
+                    jax.nn.log_softmax(a, axis=(0, 2), where=mask),
+                    axis=(0, 2),
+                    where=mask,
+                )
+            ),
+            argnums=(0, 1),
+        )
+    )(c_nd, a_nd)
+    np.testing.assert_allclose(g_pred_nd, ref_g_pred_nd, rtol=1e-3, atol=1e-4)
+    np.testing.assert_allclose(g_tgt_nd, ref_g_tgt_nd, rtol=1e-3, atol=1e-4)
+    np.testing.assert_array_equal(g_pred_nd[0, :, 0], 0.0)
+    np.testing.assert_array_equal(g_tgt_nd[0, :, 0], 0.0)
+
+  @parameterized.parameters({'size': 5}, {'size': 10})
+  def test_mask(self, size):
+    rng = np.random.default_rng(size)
+    logits = rng.normal(size=size).astype(np.float32)
+    target_logits = rng.normal(size=size).astype(np.float32)
+    mask = np.ones(size, dtype=bool)
+    mask[0] = False
+    x = _classification.kl_divergence_with_logits(
+        logits[mask], target_logits[mask]
+    )
+    y = _classification.kl_divergence_with_logits(
+        logits, target_logits, where=mask
+    )
+    np.testing.assert_allclose(x, y, rtol=1e-3, atol=1e-4)
+
+  @parameterized.parameters(
+      {'axis': 0, 'shape': [4, 5, 6]},
+      {'axis': 1, 'shape': [4, 5, 6]},
+      {'axis': 2, 'shape': [4, 5, 6]},
+      {'axis': (0, 2), 'shape': [4, 5, 6]},
+      {'axis': None, 'shape': [4, 5, 6]},
+  )
+  def test_axis(self, shape, axis):
+    rng = np.random.default_rng(1)
+    logits = rng.normal(size=shape).astype(np.float32)
+    target_logits = rng.normal(size=shape).astype(np.float32)
+    x = _classification.kl_divergence_with_logits(
+        logits, target_logits, axis=axis
+    )
+    expected = _classification.kl_divergence_with_log_targets(
+        jax.nn.log_softmax(logits, axis=axis),
+        jax.nn.log_softmax(target_logits, axis=axis),
+        axis=axis,
+    )
+    np.testing.assert_allclose(x, expected, rtol=1e-3, atol=1e-4)
+
+  def test_empty_axis(self):
+    empty = jnp.zeros((2, 0), dtype=jnp.float32)
+    val, (g_pred, g_tgt) = self._vg_sum(empty, empty)
+    self.assertEqual(float(val), 0.0)
+    self.assertEqual(g_pred.shape, (2, 0))
+    self.assertEqual(g_tgt.shape, (2, 0))
+    res = _classification.kl_divergence_with_logits(empty, empty, axis=-1)
+    np.testing.assert_array_equal(res, jnp.zeros((2,), dtype=jnp.float32))
+
+  def test_neg_inf_and_nan_logits(self):
+    # Both logits and target_logits masked with -inf at index 0.
+    logits = jnp.array([-jnp.inf, 0.5, -0.3], dtype=jnp.float32)
+    target_logits = jnp.array([-jnp.inf, 0.2, 0.1], dtype=jnp.float32)
+    kl, (g_pred, g_tgt) = self._vg(logits, target_logits)
+    exp_kl, (exp_g_pred, exp_g_tgt) = self._vg(logits[1:], target_logits[1:])
+    np.testing.assert_allclose(kl, exp_kl, rtol=1e-4, atol=1e-5)
+    np.testing.assert_allclose(g_pred[1:], exp_g_pred, rtol=1e-4, atol=1e-5)
+    np.testing.assert_allclose(g_tgt[1:], exp_g_tgt, rtol=1e-4, atol=1e-5)
+    np.testing.assert_array_equal(g_pred[0], 0.0)
+    np.testing.assert_array_equal(g_tgt[0], 0.0)
+
+    # Target logit is -inf while predicted logit is finite: finite KL & grads.
+    logits_fin = jnp.array([0.1, 0.5, -0.3], dtype=jnp.float32)
+    kl_z, (g_pred_z, g_tgt_z) = self._vg(logits_fin, target_logits)
+    ref_z, (ref_gp_z, ref_gt_z) = self._ref_vg(logits_fin, target_logits)
+    np.testing.assert_allclose(kl_z, ref_z, rtol=1e-4, atol=1e-5)
+    np.testing.assert_allclose(g_pred_z, ref_gp_z, rtol=1e-4, atol=1e-5)
+    np.testing.assert_allclose(g_tgt_z, ref_gt_z, rtol=1e-4, atol=1e-5)
+    np.testing.assert_array_equal(g_tgt_z[0], 0.0)
+
+    # Predicted logit is -inf while target logit is finite: +inf KL, NaN grads.
+    kl_inf, (g_pred_inf, g_tgt_inf) = self._vg(
+        logits, jnp.array([0.1, 0.2, 0.1], dtype=jnp.float32)
+    )
+    self.assertTrue(bool(jnp.isposinf(kl_inf)))
+    self.assertTrue(bool(jnp.all(jnp.isnan(g_pred_inf))))
+    self.assertTrue(bool(jnp.all(jnp.isnan(g_tgt_inf))))
+
+    # NaN inputs must propagate NaN even when another entry has -inf logits.
+    kl_nan, _ = self._vg(
+        jnp.array([-jnp.inf, 0.0], dtype=jnp.float32),
+        jnp.array([0.0, jnp.nan], dtype=jnp.float32),
+    )
+    self.assertTrue(bool(jnp.isnan(kl_nan)))
+
+    # All -inf pairs: both jax.jvp and jax.grad return NaN consistently.
+    all_neginf = jnp.full((3,), -jnp.inf, dtype=jnp.float32)
+    ones = jnp.ones((3,), dtype=jnp.float32)
+    primal, tangent = jax.jit(
+        lambda c, a, dc, da: jax.jvp(
+            _classification.kl_divergence_with_logits, (c, a), (dc, da)
+        )
+    )(all_neginf, all_neginf, ones, ones)
+    self.assertTrue(bool(jnp.isnan(primal)))
+    self.assertTrue(bool(jnp.isnan(tangent)))
+    _, (g_pred_ni, g_tgt_ni) = self._vg(all_neginf, all_neginf)
+    self.assertTrue(bool(jnp.all(jnp.isnan(g_pred_ni))))
+    self.assertTrue(bool(jnp.all(jnp.isnan(g_tgt_ni))))
+
+    # Masked-out (where=False) entries must stay 0.0 even when bad_kl is True.
+    mask = jnp.array([False, True, True])
+    _, (g_pred_m, g_tgt_m) = jax.jit(
+        jax.value_and_grad(
+            lambda c, a: _classification.kl_divergence_with_logits(
+                c, a, where=mask
+            ),
+            argnums=(0, 1),
+        )
+    )(
+        jnp.array([0.5, -jnp.inf, 0.2], dtype=jnp.float32),
+        jnp.array([0.1, 0.3, 0.2], dtype=jnp.float32),
+    )
+    np.testing.assert_array_equal(g_pred_m[0], 0.0)
+    np.testing.assert_array_equal(g_tgt_m[0], 0.0)
+    self.assertTrue(bool(jnp.all(jnp.isnan(g_pred_m[1:]))))
+    self.assertTrue(bool(jnp.all(jnp.isnan(g_tgt_m[1:]))))
+
+    # Pairing -inf with near-equal finite logits must keep use_expm1 active
+    # (so small non-max perturbations are not lost to max-shift rounding).
+    c_ni_close = jnp.array([-jnp.inf, 0.1, 16.0], dtype=jnp.float32)
+    a_ni_close = jnp.array([-jnp.inf, 0.1 + 5e-7, 16.0], dtype=jnp.float32)
+    kl_ni_close, (gp_nic, gt_nic) = self._vg(c_ni_close, a_ni_close)
+    c64 = np.asarray(c_ni_close[1:], dtype=np.float64)
+    a64 = np.asarray(a_ni_close[1:], dtype=np.float64)
+    q0 = 1.0 / (1.0 + np.exp(c64[1] - c64[0]))
+    delta_s = a64[0] - c64[0]
+    ref_nic = 0.5 * q0 * (1.0 - q0) * (delta_s**2)
+    self.assertGreater(float(kl_ni_close), 0.0)
+    np.testing.assert_allclose(kl_ni_close, ref_nic, rtol=1e-2, atol=0.0)
+    np.testing.assert_array_equal(gp_nic[0], 0.0)
+    np.testing.assert_array_equal(gt_nic[0], 0.0)
+
+  def test_float64_precision(self):
+    old_x64 = jax.config.jax_enable_x64  # pyrefly: ignore[missing-attribute]
+    jax.config.update('jax_enable_x64', True)
+    try:
+      vg64 = jax.jit(
+          jax.value_and_grad(
+              _classification.kl_divergence_with_logits, argnums=(0, 1)
+          )
+      )
+      # Exact zero loss and gradients at equality in float64.
+      c_eq = jnp.array([0.4, -1.2, 2.3, -0.7], dtype=jnp.float64)
+      val_eq, (gp_eq, gt_eq) = vg64(c_eq, c_eq)
+      self.assertEqual(val_eq.dtype, jnp.float64)
+      self.assertEqual(float(val_eq), 0.0)
+      np.testing.assert_array_equal(gp_eq, np.zeros(4, dtype=np.float64))
+      np.testing.assert_array_equal(gt_eq, np.zeros(4, dtype=np.float64))
+
+      # Near-equality in float64 (eps = 1e-8 -> KL ~ 1e-17, where naive
+      # log_softmax cancels to ~0 or negative).
+      c = jnp.array([0.3, -0.7, 1.1, -0.2], dtype=jnp.float64)
+      eps = jnp.array([1e-8, -2e-8, 1.5e-8, -0.5e-8], dtype=jnp.float64)
+      a = c + eps
+      val, (g_pred, g_tgt) = vg64(c, a)
+      q = jax.nn.softmax(c)
+      eps_centered = eps - jnp.sum(q * eps)
+      ref_kl = 0.5 * jnp.sum(q * (eps_centered**2))
+      ref_gp = -q * eps_centered
+      ref_gt = q * eps_centered
+      self.assertGreater(float(val), 0.0)
+      np.testing.assert_allclose(val, ref_kl, rtol=1e-6, atol=0.0)
+      np.testing.assert_allclose(g_pred, ref_gp, rtol=1e-6, atol=0.0)
+      np.testing.assert_allclose(g_tgt, ref_gt, rtol=1e-6, atol=0.0)
+    finally:
+      jax.config.update('jax_enable_x64', old_x64)
+
+  def test_non_floating_inputs_raise(self):
+    f32 = jnp.array([0.0, 1.0], dtype=jnp.float32)
+    i32 = jnp.array([0, 1], dtype=jnp.int32)
+    with self.assertRaises(TypeError):
+      _classification.kl_divergence_with_logits(i32, f32)
+    with self.assertRaises(TypeError):
+      _classification.kl_divergence_with_logits(f32, i32)
 
 
 def _lengths_to_paddings(
