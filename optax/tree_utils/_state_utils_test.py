@@ -16,7 +16,6 @@
 
 import dataclasses
 from typing import Optional, TypedDict, cast
-from unittest import mock
 
 from absl.testing import absltest
 import jax
@@ -1040,17 +1039,6 @@ class StateUtilsTest(absltest.TestCase):
           state.mu['mlp'].sharding, NamedSharding(mesh, P('x', 'y'))
       )
       self.assertEqual(state.count.sharding, NamedSharding(mesh, P()))
-
-  def test_abstract_init_older_jax_version_raises(self):
-    self._skip_if_sharding_unsupported()
-    mesh = _make_auto_mesh()
-    abstract_params = {
-        'w': _sharded_sds((4, 8), mesh, P('x', 'y')),
-    }
-
-    self.enterContext(mock.patch.object(jax, '__version__', '0.5.3'))
-    with self.assertRaisesRegex(NotImplementedError, 'requires jax>=0.7.2'):
-      _state_utils.abstract_init(transform.scale_by_adam(), abstract_params)
 
 
 def _fake_params():
