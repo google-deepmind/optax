@@ -162,6 +162,11 @@ def abstract_init(
   ``NamedSharding(mesh, PartitionSpec())`` when at least one ``NamedSharding``
   is present on ``abstract_params``.
 
+  A ``memory_kind`` shared by all input ``NamedSharding`` leaves is carried
+  over to every output leaf. If the inputs mix memory kinds, the output leaves
+  leave ``memory_kind`` unspecified (``None``), which JAX resolves to the
+  device's default memory kind.
+
   Args:
     initable: A callable taking parameters and returning an optimizer state, or
       an object with an `init` attribute having the same function.
@@ -231,12 +236,13 @@ def abstract_init(
     sharding = leaf.sharding
 
     if isinstance(sharding, NamedSharding):
-      mem_kind = orig_mem_kind or sharding.memory_kind
       return jax.ShapeDtypeStruct(
           leaf.shape,
           leaf.dtype,
           sharding=NamedSharding(
-              orig_mesh, _canonical_spec(sharding.spec), memory_kind=mem_kind
+              orig_mesh,
+              _canonical_spec(sharding.spec),
+              memory_kind=orig_mem_kind,
           ),
           weak_type=leaf.weak_type,
       )
@@ -891,9 +897,7 @@ def _get_children_with_path(
         ((*path, jax.tree_util.DictKey(key)), value)
         for key, value in node.items()
     ]
-  raise ValueError(
-      f"Subtree must be a dict or a NamedTuple. Got {type(node)}"
-  )
+  raise ValueError(f"Subtree must be a dict or a NamedTuple. Got {type(node)}")
 
 
 def _set_children(node: Any, children_with_keys: dict[Any, Any]) -> Any:
@@ -917,9 +921,7 @@ def _set_children(node: Any, children_with_keys: dict[Any, Any]) -> Any:
     return node._replace(**children_with_keys)
   if isinstance(node, dict):
     return children_with_keys
-  raise ValueError(
-      f"Subtree must be a dict or a NamedTuple. Got {type(node)}"
-  )
+  raise ValueError(f"Subtree must be a dict or a NamedTuple. Got {type(node)}")
 
 
 def _get_key(key: _KeyEntry) -> Union[int, str]:
