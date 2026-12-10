@@ -70,10 +70,16 @@ def selective_transform(
 
   Example:
     >>> import jax.numpy as jnp
-    >>> from optax import selective_transform
+    >>> import optax
     >>> params = {'a': jnp.zeros(1), 'b': jnp.zeros(2)}
     >>> mask = {'a': True, 'b': False} # Freeze 'a', train 'b'
-    >>> selective_opt = selective_transform(optax.adam(1e-3), freeze_mask=mask)
+    >>> optimizer = optax.selective_transform(optax.sgd(0.5), freeze_mask=mask)
+    >>> grads = {'a': jnp.ones(1), 'b': jnp.ones(2)}
+    >>> updates, _ = optimizer.update(grads, optimizer.init(params))
+    >>> updates['a'].tolist()
+    [0.0]
+    >>> updates['b'].tolist()
+    [-0.5, -0.5]
 
   Args:
     optimizer: The inner Optax optimizer to apply to unfrozen leaves.
