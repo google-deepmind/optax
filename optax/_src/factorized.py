@@ -52,7 +52,7 @@ def _factored_dims(
   if not factored or len(shape) < 2:
     return None
   sorted_dims = np.argsort(shape)
-  if shape[sorted_dims[-2]] < min_dim_size_to_factor:
+  if shape[sorted_dims[-2]] < min_dim_size_to_factor:  # pyrefly: ignore[bad-index]
     return None
   return int(sorted_dims[-2]), int(sorted_dims[-1])
 
