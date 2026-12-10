@@ -381,6 +381,7 @@ class PolyLossTest(parameterized.TestCase):
         expected,
         atol=1e-4,
     )
+    
 
   @parameterized.parameters(
       {'eps': 2, 'expected': np.array([0.4823, 1.2567])},
@@ -399,6 +400,23 @@ class PolyLossTest(parameterized.TestCase):
         expected,
         atol=1e-4,
     )
+     def test_bfloat16_negative_epsilon(self):
+   labels = jnp.array([1.0, 0.0], dtype=jnp.bfloat16)
+
+   # Check that the loss remains positive.
+   logits = jnp.array([4.0, 0.0], dtype=jnp.bfloat16)
+   loss = _classification.poly_loss_cross_entropy(
+       logits, labels, epsilon=-1.0
+   )
+   self.assertGreater(float(loss), 0.0)
+
+   # Check that gradients do not vanish.
+   logits = jnp.array([6.0, 0.0], dtype=jnp.bfloat16)
+   loss_fn = lambda x: _classification.poly_loss_cross_entropy(
+       x, labels, epsilon=-1.0
+   )
+   grads = jax.grad(loss_fn)(logits)
+   self.assertTrue(jnp.any(grads != 0))
 
   @parameterized.parameters(
       {
