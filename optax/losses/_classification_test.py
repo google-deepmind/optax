@@ -1446,6 +1446,37 @@ class CTCTest(parameterized.TestCase):
     )
     np.testing.assert_array_equal(actual_grad[:, [0, 3]], 0.0)
 
+  @parameterized.product(
+      dtype=(jnp.float16, jnp.bfloat16), use_jit=(False, True)
+  )
+  def test_masked_class_with_low_precision_logits(self, dtype, use_jit):
+    # log_epsilon overflows to -inf in float16, so the floor on masked
+    # log-probabilities must not use the logits dtype.
+    rng = np.random.default_rng(0)
+    logits = rng.normal(size=(2, 6, 4))
+    labels = jnp.array([[1, 2], [3, 3]])
+
+    def loss_fn(x):
+      return _classification.ctc_loss(
+          x, jnp.zeros((2, 6)), labels, jnp.zeros((2, 2))
+      ).sum()
+
+    value_and_grad = jax.value_and_grad(loss_fn)
+    if use_jit:
+      value_and_grad = jax.jit(value_and_grad)
+    expected_loss, expected_grad = value_and_grad(logits.astype(jnp.float32))
+    masked_logits = np.concatenate(
+        [logits, np.full((2, 6, 1), -np.inf)], axis=-1
+    ).astype(dtype)
+    actual_loss, actual_grad = value_and_grad(masked_logits)
+    np.testing.assert_allclose(actual_loss, expected_loss, rtol=2e-2)
+    np.testing.assert_allclose(
+        np.asarray(actual_grad[..., :-1], np.float32),
+        expected_grad,
+        atol=2e-2,
+    )
+    np.testing.assert_array_equal(np.asarray(actual_grad[..., -1]), 0.0)
+
   def test_with_one_to_one_alignment(self):
     # when inputsteps and outputsteps are equal, no blank will be allowed.
     batchsize = 8
