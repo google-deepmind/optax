@@ -851,11 +851,13 @@ def kl_divergence_with_logits(
   """
   utils.check_subdtype(logits, jnp.floating)
   utils.check_subdtype(target_logits, jnp.floating)
-  logits_arr, target_logits_arr = jnp.broadcast_arrays(
-      jnp.asarray(logits), jnp.asarray(target_logits)
-  )
-  dtype = jnp.result_type(logits_arr, target_logits_arr)
+  dtype = jnp.result_type(logits, target_logits)
   compute_dtype = jnp.promote_types(dtype, jnp.float32)
+  # Cast first so the backward pass sums broadcast gradients before rounding.
+  logits_arr, target_logits_arr = jnp.broadcast_arrays(
+      jnp.asarray(logits, dtype=compute_dtype),
+      jnp.asarray(target_logits, dtype=compute_dtype),
+  )
   if where is None:
     where_arr = None
   else:
@@ -863,8 +865,8 @@ def kl_divergence_with_logits(
         jnp.asarray(where, dtype=jnp.bool_), logits_arr.shape
     )
   return _kl_divergence_with_logits_impl(
-      logits_arr.astype(compute_dtype),
-      target_logits_arr.astype(compute_dtype),
+      logits_arr,
+      target_logits_arr,
       axis,
       where_arr,
   ).astype(dtype)
