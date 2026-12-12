@@ -907,6 +907,24 @@ class KLDivergenceWithLogTargetsTest(parameterized.TestCase):
 
 class KLDivergenceWithLogitsTest(parameterized.TestCase):
 
+  @parameterized.parameters(jnp.bfloat16, jnp.float16)
+  def test_low_precision_loss_and_gradient(self, dtype):
+    rng = np.random.default_rng(42)
+    target = jnp.asarray(3 * rng.normal(size=1024), dtype=dtype)
+    logits = jnp.asarray(
+        target.astype(jnp.float32) + rng.normal(size=1024), dtype=dtype
+    )
+    evaluate = jax.value_and_grad(_classification.kl_divergence_with_logits)
+    loss, grad = evaluate(logits, target)
+    ref_loss, ref_grad = evaluate(
+        logits.astype(jnp.float32), target.astype(jnp.float32)
+    )
+    self.assertEqual(loss.dtype, dtype)
+    self.assertEqual(grad.dtype, dtype)
+    # Compare after rounding the reference once to the public result dtype.
+    np.testing.assert_array_equal(loss, ref_loss.astype(dtype))
+    np.testing.assert_array_equal(grad, ref_grad.astype(dtype))
+
   def setUp(self):
     super().setUp()
     self._vg_sum = jax.jit(
