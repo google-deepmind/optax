@@ -164,6 +164,23 @@ class CosineLowPrecisionTest(parameterized.TestCase):
     self.assertEqual(value.dtype, jnp.result_type(first, second))
     np.testing.assert_allclose(value, 0.96, rtol=0.002)
 
+  @parameterized.parameters(jnp.float16, jnp.bfloat16, jnp.float64)
+  def test_strict_promotion_with_matching_dtypes(self, dtype):
+    previous = jax.config.jax_enable_x64
+    self.addCleanup(jax.config.update, 'jax_enable_x64', previous)
+    jax.config.update('jax_enable_x64', True)
+    x = jnp.array([1.0, 0.0], dtype=dtype)
+    epsilon = jnp.array(4.0, dtype=dtype)
+    with jax.numpy_dtype_promotion('strict'):
+      value, grad = jax.jit(jax.value_and_grad(_regression.cosine_similarity))(
+          x, x, epsilon=epsilon
+      )
+    # Both squared norms are clipped to 4, so the loss is dot(x, y) / 4.
+    self.assertEqual(value.dtype, dtype)
+    self.assertEqual(grad.dtype, dtype)
+    self.assertEqual(float(value), 0.25)
+    np.testing.assert_array_equal(grad, [0.25, 0.0])
+
   def test_low_precision_epsilon_does_not_underflow_before_clipping(self):
     first = jnp.array([0.0, 0.0], dtype=jnp.float16)
     second = jnp.array([1.0, 0.0], dtype=jnp.float16)

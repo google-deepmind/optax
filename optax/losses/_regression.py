@@ -176,10 +176,12 @@ def cosine_similarity(
   utils.check_subdtype(targets, jnp.floating)
   dtype = jnp.result_type(predictions, targets, epsilon)
   # Squaring float16 values can overflow or underflow even when the cosine
-  # and its gradients are representable. Normalize in at least float32.
-  computation_dtype = jnp.promote_types(dtype, jnp.float32)
+  # and its gradients are representable. Widen explicitly so that strict
+  # promotion only applies to the caller's inputs.
+  computation_dtype = jnp.float32 if dtype.itemsize < 4 else dtype
   a = jnp.asarray(predictions, dtype=computation_dtype)
   b = jnp.asarray(targets, dtype=computation_dtype)
+  epsilon = jnp.asarray(epsilon, dtype=computation_dtype)
   if where is not None:
     # Exclude masked values before nonlinear operations to keep gradients valid.
     a = jnp.where(where, a, 0)
