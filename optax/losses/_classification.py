@@ -545,8 +545,9 @@ def kl_divergence(
 ) -> jax.Array:
   """Computes the Kullback-Leibler divergence (relative entropy) loss.
 
-  Measures the information gain achieved if target probability distribution
-  would be used instead of predicted probability distribution.
+  For target probabilities ``p`` and predicted probabilities ``q``,
+  ``kl_divergence(log(q), p)`` computes ``sum(p * (log(p) - log(q)))``
+  along the specified axes.
 
   Args:
     log_predictions: Probabilities of predicted distribution with shape [...,
@@ -557,8 +558,7 @@ def kl_divergence(
     where: Elements to include in the computation.
 
   Returns:
-    Kullback-Leibler divergence of predicted distribution from target
-    distribution with shape [...].
+    Divergence ``KL(target || prediction)``, reduced along ``axis``.
 
   References:
     Kullback and Leibler, `On Information and Sufficiency
@@ -592,7 +592,8 @@ def kl_divergence_with_log_targets(
 ) -> jax.Array:
   """Computes the Kullback-Leibler divergence (relative entropy) loss.
 
-  Version of kl_div_loss where targets are given in log-space.
+  Equivalent to :func:`optax.losses.kl_divergence` for positive target
+  probabilities, with the targets supplied in log-space.
 
   Args:
     log_predictions: Probabilities of predicted distribution with shape [...,
@@ -603,8 +604,7 @@ def kl_divergence_with_log_targets(
     where: Elements to include in the computation.
 
   Returns:
-    Kullback-Leibler divergence of predicted distribution from target
-    distribution with shape [...].
+    Divergence ``KL(target || prediction)``, reduced along ``axis``.
 
   .. versionchanged:: 0.2.4
     Added ``axis`` and ``where`` arguments.
