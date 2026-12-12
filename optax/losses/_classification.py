@@ -1242,16 +1242,10 @@ def sigmoid_focal_loss(
   # Cross-entropy loss
   ce_loss = sigmoid_binary_cross_entropy(logits, labels)
 
-  # Compute log(1 - p_t) by branching on y >= 0.5 to factor out the
-  # larger of {y, 1-y}, decomposing log(sum) into stable primitives.
-  y_prime = jnp.where(labels >= 0.5, labels, 1.0 - labels)
-  # pyrefly: ignore[unsupported-operation]
-  x_prime = jnp.where(labels >= 0.5, -logits, logits)
-
-  log_one_minus_p_t = (
-      jax.nn.log_sigmoid(x_prime)
-      + jnp.log(y_prime)
-      + jax.nn.softplus(-x_prime + jnp.log1p(-y_prime) - jnp.log(y_prime))
+  # Keep y directly: recovering it from 1 - y can erase small soft labels.
+  log_one_minus_p_t = jnp.logaddexp(
+      jnp.log(labels) + jax.nn.log_sigmoid(jnp.negative(logits)),
+      jnp.log1p(jnp.negative(labels)) + jax.nn.log_sigmoid(logits),
   )
 
   # Focal weight and final loss

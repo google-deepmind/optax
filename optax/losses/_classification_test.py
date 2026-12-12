@@ -1629,6 +1629,22 @@ class SigmoidFocalLossTest(parameterized.TestCase):
     self.small_ys = logit(jnp.array([0.1, 0.02, 0.09, 0.15]))
     self.ones_ts = jnp.array([1.0, 1.0, 1.0, 1.0])
 
+  @parameterized.parameters(0.5, 2.0)
+  def test_small_soft_label_bfloat16(self, gamma):
+    # y is representable, but 1 - y rounds to 1 in bfloat16.
+    x, y = -12.0, 2.0**-10
+    p = 1.0 / (1.0 + np.exp(-x))
+    q = y + (1.0 - 2.0 * y) * p  # 1 - p_t
+    ce = np.logaddexp(0.0, x) - y * x
+    dq = (1.0 - 2.0 * y) * p * (1.0 - p)
+    expected_grad = (p - y) * q**gamma + ce * gamma * q**(gamma - 1) * dq
+    fn = functools.partial(_classification.sigmoid_focal_loss, gamma=gamma)
+    loss, grad = jax.jit(jax.value_and_grad(fn))(
+        jnp.bfloat16(x), jnp.bfloat16(y)
+    )
+    np.testing.assert_allclose(float(loss), ce * q**gamma, rtol=0.05)
+    np.testing.assert_allclose(float(grad), expected_grad, rtol=0.05)
+
   def test_focal_equals_ce(self):
     """If gamma == 0 and alpha == 0 we expect a CE loss."""
     np.testing.assert_allclose(
