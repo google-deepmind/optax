@@ -181,7 +181,9 @@ def projection_l1_sphere(tree: Any, scale: jax.typing.ArrayLike = 1) -> Any:
     projected tree, with the same structure as ``tree``.
   """
   tree_abs = jax.tree.map(jnp.abs, tree)
-  tree_sign = jax.tree.map(jnp.sign, tree)
+  # Zero entries can get mass from the simplex projection when the l1 norm is
+  # below `scale`, so they need a nonzero sign (any sign is optimal).
+  tree_sign = jax.tree.map(lambda x: jnp.where(x < 0, -1.0, 1.0), tree)
   tree_abs_proj = projection_simplex(tree_abs, scale)
   return optax.tree.mul(tree_sign, tree_abs_proj)
 
