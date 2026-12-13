@@ -414,17 +414,6 @@ def softmax_cross_entropy_with_integer_labels(
   return out
 
 
-@functools.partial(
-    warn_deprecated_function,
-    replacement='softmax_cross_entropy_with_integer_labels',
-)
-def multiclass_logistic_loss(
-    logits: jax.typing.ArrayLike,
-    labels: jax.typing.ArrayLike,
-) -> jax.Array:
-  return softmax_cross_entropy_with_integer_labels(logits, labels)
-
-
 _dot_last_dim = jnp.vectorize(jnp.dot, signature='(n),(n)->()')
 
 
