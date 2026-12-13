@@ -104,6 +104,15 @@ class NtxentTest(absltest.TestCase):
     np.testing.assert_allclose(loss, 0.0, atol=0.0)
     np.testing.assert_allclose(grad, jnp.zeros_like(self.ys), atol=0.0)
 
+  def test_no_positive_pairs_zero_loss_and_grad(self):
+    loss_and_grad = jax.value_and_grad(_self_supervised.ntxent)
+    for embeddings in (self.ys[:1], self.ys):
+      labels = jnp.arange(embeddings.shape[0])
+      for fn in (loss_and_grad, jax.jit(loss_and_grad)):
+        loss, grad = fn(embeddings, labels)
+        np.testing.assert_array_equal(loss, 0.0)
+        np.testing.assert_array_equal(grad, jnp.zeros_like(embeddings))
+
   def test_multi_positive_groups_and_vmap(self):
     embeddings = jnp.array([
         [1.0, 0.2],
