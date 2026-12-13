@@ -65,8 +65,8 @@ def ntxent(
     temperature: temperature scaling parameter.
 
   Returns:
-    A scalar loss value of NT-Xent values averaged over all positive
-    pairs
+    The mean NT-Xent loss over all positive pairs, or zero if the batch
+    contains no positive pairs.
 
   References:
     T. Chen et al `A Simple Framework for Contrastive Learning of Visual
@@ -130,7 +130,7 @@ def ntxent(
   active = matches & has_diffs
   logits = jnp.where(active, (m_safe - xcs) + log_sum_diffs, 0.0)
   pair_loss = jnp.where(active, jax.nn.softplus(logits), 0.0)
-  loss = jnp.sum(pair_loss) / jnp.sum(matches)
+  loss = jnp.sum(pair_loss) / jnp.maximum(jnp.sum(matches), 1)
   return loss.astype(out_dtype)
 
 
