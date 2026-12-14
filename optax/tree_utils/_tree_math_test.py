@@ -394,6 +394,20 @@ class TreeUtilsTest(parameterized.TestCase):
     m = jnp.array([1.0, 2.0, 3.0])
     operation(m)
 
+  @parameterized.parameters(
+      (jnp.float16, 300.0),
+      (jnp.float16, 1e-3),
+      (jnp.bfloat16, 1e20),
+      (jnp.float32, 1e20),
+      (jnp.float32, 1e-25),
+  )
+  def test_tree_norm_avoids_overflow_and_underflow(self, dtype, val):
+    tree = {'a': jnp.array([val, -val], dtype=dtype)}
+    expected = abs(val) * jnp.sqrt(2.0)
+    actual = tu.tree_norm(tree)
+    self.assertTrue(jnp.isfinite(actual))
+    np.testing.assert_allclose(float(actual), float(expected), rtol=1e-2)
+
 
 if __name__ == '__main__':
   absltest.main()
