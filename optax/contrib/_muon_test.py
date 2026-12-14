@@ -423,6 +423,28 @@ class MuonTest(parameterized.TestCase):
     self.assertLess(ortho_error, 1e-3,
                     f'Orthogonality error too high: {ortho_error}')
 
+  @parameterized.product(
+      preconditioning=['frobenius', 'spectral', 'aol', 'schatten'],
+      dtype_and_scale=[
+          (jnp.float16, 300.0),
+          (jnp.bfloat16, 1e20),
+          (jnp.float32, 1e20),
+      ],
+  )
+  def test_large_magnitude_and_low_precision_orthogonality(
+      self, preconditioning, dtype_and_scale
+  ):
+    """Ensures preconditioning does not overflow to 0 or NaN."""
+    dtype, scale = dtype_and_scale
+    x = jnp.eye(4, dtype=dtype) * jnp.asarray(scale, dtype=dtype)
+    coeffs = jnp.array(_muon._DEFAULT_NS_COEFFS)
+    out = _muon.orthogonalize_via_newton_schulz(
+        x, coeffs, preconditioning=preconditioning
+    )
+    self.assertFalse(jnp.isnan(out).any())
+    self.assertTrue(jnp.all(jnp.isfinite(out)))
+    self.assertGreater(float(jnp.max(jnp.abs(out))), 0.1)
+
 
 if __name__ == '__main__':
   absltest.main()
