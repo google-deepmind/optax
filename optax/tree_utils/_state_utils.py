@@ -119,7 +119,7 @@ def _canonical_spec(spec: P) -> P:
   (e.g. ``P()``). Both are equivalent, but ``NamedSharding.__eq__`` compares
   specs structurally, so we normalize to the shortest equivalent form.
   """
-  partitions = tuple(spec)
+  partitions = spec.partitions if hasattr(spec, "partitions") else tuple(spec)
   while partitions and partitions[-1] is None:
     partitions = partitions[:-1]
   return spec.update(partitions=partitions)
