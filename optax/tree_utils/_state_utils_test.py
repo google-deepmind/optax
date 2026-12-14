@@ -20,10 +20,10 @@ from typing import Optional, TypedDict, cast
 from absl.testing import absltest
 import jax
 import jax.numpy as jnp
-import jax.tree_util as jtu
 from jax.sharding import AxisType
 from jax.sharding import NamedSharding
 from jax.sharding import PartitionSpec as P
+import jax.tree_util as jtu
 from optax._src import alias
 from optax._src import base
 from optax._src import combine
@@ -1039,6 +1039,29 @@ class StateUtilsTest(absltest.TestCase):
           state.mu['mlp'].sharding, NamedSharding(mesh, P('x', 'y'))
       )
       self.assertEqual(state.count.sharding, NamedSharding(mesh, P()))
+
+  def test_abstract_init_unreduced_and_reduced_specs(self):
+    self._skip_if_sharding_unsupported()
+    mesh = jax.sharding.AbstractMesh(
+        (2, 2), ('x', 'y'), axis_types=(AxisType.Explicit, AxisType.Explicit)
+    )
+
+    for name in ('unreduced', 'reduced'):
+      with self.subTest(name):
+        try:
+          in_spec = P('x', None, **{name: {'y'}})
+          out_spec = P('x', **{name: {'y'}})
+        except TypeError:
+          self.skipTest(f'PartitionSpec does not support `{name}` axes.')
+        abstract_params = {'w': _sharded_sds((4, 8), mesh, in_spec)}
+
+        state = _state_utils.abstract_init(
+            transform.scale_by_adam(), abstract_params
+        )
+
+        self.assertEqual(state.mu['w'].sharding, NamedSharding(mesh, out_spec))
+        self.assertEqual(state.nu['w'].sharding, NamedSharding(mesh, out_spec))
+        self.assertEqual(state.count.sharding, NamedSharding(mesh, P()))
 
 
 def _fake_params():
