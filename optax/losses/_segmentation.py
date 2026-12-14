@@ -176,11 +176,16 @@ def dice_loss(
   # pyrefly: ignore [bad-assignment, missing-attribute]
   axis = tuple(range(1, probs.ndim - 1)) if axis is None else axis
 
-  # Compute intersection and sums over specified axes
+  # Counts can exceed the float16 range even for a 256 x 256 mask. Keep
+  # them in at least float32 until after forming the bounded Dice ratio.
+  loss_dtype = jnp.result_type(probs, targets, smooth, alpha, beta, 1.)
+  sum_dtype = jnp.promote_types(loss_dtype, jnp.float32)
   # pyrefly: ignore[bad-argument-type]
-  intersection = jnp.sum(probs * targets, axis=axis)
-  pred_sum = jnp.sum(probs, axis=axis)  # pyrefly: ignore[bad-argument-type]
-  target_sum = jnp.sum(targets, axis=axis)  # pyrefly: ignore[bad-argument-type]
+  intersection = jnp.sum(probs * targets, axis=axis, dtype=sum_dtype)
+  # pyrefly: ignore[bad-argument-type]
+  pred_sum = jnp.sum(probs, axis=axis, dtype=sum_dtype)
+  # pyrefly: ignore[bad-argument-type]
+  target_sum = jnp.sum(targets, axis=axis, dtype=sum_dtype)
 
   # Generalized Dice calculation
   numerator = intersection + smooth
@@ -191,7 +196,7 @@ def dice_loss(
       + smooth
   )
   coeff = numerator / denominator
-  dice_l = 1.0 - coeff  # [..., classes]
+  dice_l = (1.0 - coeff).astype(loss_dtype)  # [..., classes]
 
   # Apply class weights if provided
   if class_weights is not None:
