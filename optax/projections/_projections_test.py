@@ -350,6 +350,17 @@ class ProjectionsTest(parameterized.TestCase):
     y_expected = x
     assert optax.tree.allclose(y_actual, y_expected)
 
+  @parameterized.parameters(
+      (jnp.float16, 300.0),
+      (jnp.float32, 1e20),
+  )
+  def test_projection_l2_avoids_overflow(self, dtype, val):
+    x = jnp.array([val, -val], dtype=dtype)
+    expected = jnp.array([1.0 / jnp.sqrt(2.0), -1.0 / jnp.sqrt(2.0)], dtype=dtype)
+    for fn in (proj.projection_l2_ball, proj.projection_l2_sphere):
+      y = fn(x)
+      np.testing.assert_allclose(y, expected, rtol=1e-2, atol=1e-2)
+
 
 if __name__ == '__main__':
   absltest.main()

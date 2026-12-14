@@ -270,8 +270,8 @@ def projection_l2_ball(tree: Any, scale: jax.typing.ArrayLike = 1) -> Any:
 
   .. versionadded:: 0.2.4
   """
-  squared_norm = optax.tree.norm(tree, squared=True)
-  factor = scale / jnp.sqrt(jnp.maximum(squared_norm, scale**2))
+  norm = optax.tree.norm(tree)
+  factor = jnp.where(norm > scale, scale / jnp.where(norm > scale, norm, 1.0), 1.0)
   return optax.tree.scale(factor, tree)
 
 
