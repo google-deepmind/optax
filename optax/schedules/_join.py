@@ -40,8 +40,12 @@ def join_schedules(
   def schedule(step: jax.typing.ArrayLike) -> jax.typing.ArrayLike:
     output = schedules[0](step)
     for boundary, schedule in zip(boundaries, schedules[1:]):
+      # Both branches of where are evaluated. Keep inactive schedules in
+      # their domain so a negative local step cannot introduce NaN gradients.
+      before = step < boundary  # pyrefly: ignore[unsupported-operation]
       # pyrefly: ignore[unsupported-operation]
-      output = jnp.where(step < boundary, output, schedule(step - boundary))
+      local_step = jnp.where(before, 0, step - boundary)
+      output = jnp.where(before, output, schedule(local_step))
     return output
 
   return schedule

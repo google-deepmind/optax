@@ -15,12 +15,26 @@
 """Tests for methods in `join.py`."""
 
 from absl.testing import absltest
+import jax
+import jax.numpy as jnp
 import numpy as np
 from optax.schedules import _join
 from optax.schedules import _schedule
 
 
 class JoinTest(absltest.TestCase):
+
+  def test_inactive_schedule_does_not_poison_gradient(self):
+    def value(scale, step):
+      schedule = _join.join_schedules(
+          [lambda _: scale, lambda t: scale / jnp.sqrt(t + 1)], [4]
+      )
+      return schedule(step)
+
+    grad = jax.jit(jax.grad(value))
+    np.testing.assert_allclose(grad(2.0, 0), 1.0)
+    np.testing.assert_allclose(grad(2.0, 4), 1.0)
+    np.testing.assert_allclose(grad(2.0, 7), 0.5)
 
   def test_join_schedules(self):
     my_schedule = _join.join_schedules(
