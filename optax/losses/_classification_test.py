@@ -1254,6 +1254,63 @@ class KLDivergenceWithLogitsTest(parameterized.TestCase):
     finally:
       jax.config.update('jax_enable_x64', old_x64)
 
+  @parameterized.parameters(jnp.bfloat16, jnp.float16)
+  def test_low_precision_matches_float32_compute(self, dtype):
+    rng = np.random.default_rng(42)
+    targets = jnp.asarray(3.0 * rng.normal(size=1024), dtype=dtype)
+    logits = jnp.asarray(
+        targets.astype(jnp.float32) + rng.normal(size=1024), dtype=dtype
+    )
+    value_and_grad = jax.jit(
+        jax.value_and_grad(
+            _classification.kl_divergence_with_logits, argnums=(0, 1)
+        )
+    )
+
+    self._check_low_precision(value_and_grad, logits, targets)
+
+  @parameterized.product(
+      dtype=(jnp.bfloat16, jnp.float16), shared_logits=(False, True)
+  )
+  def test_broadcast_matches_float32_compute(self, dtype, shared_logits):
+    rng = np.random.default_rng(42)
+    logits = jnp.asarray(
+        rng.normal(size=(1 if shared_logits else 3, 64)), dtype=dtype
+    )
+    targets = jnp.asarray(
+        rng.normal(size=(3 if shared_logits else 1, 64)), dtype=dtype
+    )
+
+    @jax.jit
+    def values_and_grads(x, y):
+      values, pullback = jax.vjp(
+          _classification.kl_divergence_with_logits, x, y
+      )
+      return values, pullback(jnp.ones_like(values))
+
+    self._check_low_precision(values_and_grads, logits, targets)
+
+  def _check_low_precision(self, fn, logits, targets):
+    dtype = logits.dtype
+    finfo = jnp.finfo(dtype)
+    actual = fn(logits, targets)
+    expected = fn(logits.astype(jnp.float32), targets.astype(jnp.float32))
+    for result, reference in zip(
+        jax.tree.leaves(actual), jax.tree.leaves(expected)
+    ):
+      self.assertEqual(result.dtype, dtype)
+      np.testing.assert_allclose(
+          np.asarray(result, np.float32),
+          np.asarray(reference, np.float32),
+          rtol=2 * float(finfo.eps),
+          atol=2 * float(finfo.smallest_subnormal),
+      )
+      # Allow occasional rounding differences across backends.
+      self.assertLessEqual(
+          int(np.sum(result != reference.astype(dtype))),
+          max(1, result.size // 100),
+      )
+
   def test_non_floating_inputs_raise(self):
     f32 = jnp.array([0.0, 1.0], dtype=jnp.float32)
     i32 = jnp.array([0, 1], dtype=jnp.int32)
