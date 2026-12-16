@@ -350,6 +350,117 @@ class TransformTest(parameterized.TestCase):
     self.assertEqual(updates.dtype, jnp.float16)
     test_utils.assert_tree_all_finite(updates)
 
+  @parameterized.product(
+      decay=(0.0, 0.9, 0.99, 0.999, 0.9999),
+      eps_in_sqrt=(True, False),
+  )
+  def test_scale_by_stddev_bias_correction_first_step(self, decay, eps_in_sqrt):
+    params = jnp.zeros(2, dtype=jnp.float32)
+    grads = jnp.array([-0.5, 0.5], dtype=jnp.float32)
+    eps = 1e-8
+    tx = alias.rmsprop(
+        1e-3,
+        decay=decay,
+        eps=eps,
+        eps_in_sqrt=eps_in_sqrt,
+        centered=True,
+        bias_correction=True,
+    )
+    updates, _ = jax.jit(tx.update)(grads, tx.init(params), params)
+    expected_scale = eps**-0.5 if eps_in_sqrt else 1.0 / eps
+    expected = -1e-3 * expected_scale * grads
+    test_utils.assert_trees_all_close(updates, expected, rtol=1e-5)
+
+  @parameterized.product(
+      eps_in_sqrt=(True, False),
+      bias_correction=(True, False),
+  )
+  def test_scale_by_stddev_constant_grads_stay_finite(
+      self, eps_in_sqrt, bias_correction
+  ):
+    params = jnp.zeros(2, dtype=jnp.float32)
+    grads = jnp.array([10.0, -10.0], dtype=jnp.float32)
+    tx = transform.scale_by_stddev(
+        decay=0.99,
+        eps=1e-8,
+        eps_in_sqrt=eps_in_sqrt,
+        bias_correction=bias_correction,
+    )
+
+    def step(state, _):
+      updates, state = tx.update(grads, state)
+      return state, updates
+
+    _, updates = jax.lax.scan(step, tx.init(params), None, length=1200)
+    test_utils.assert_tree_all_finite(updates)
+
+  def test_scale_by_stddev_bias_correction_nonzero_initial_scale(self):
+    params = jnp.zeros(2, dtype=jnp.float32)
+    grads = jnp.array([100.0, -100.0], dtype=jnp.float32)
+    decay = 0.99
+    initial_scale = 1e-6
+    eps = 1e-8
+    tx = transform.scale_by_stddev(
+        decay=decay,
+        eps=eps,
+        initial_scale=initial_scale,
+        bias_correction=True,
+    )
+    updates, _ = jax.jit(tx.update)(grads, tx.init(params))
+    expected_var = (decay / (1 - decay)) * initial_scale
+    expected = grads * jax.lax.rsqrt(expected_var + eps)
+    test_utils.assert_trees_all_close(updates, expected, rtol=1e-5)
+
+  @parameterized.product(
+      dtype=(jnp.float16, jnp.bfloat16, jnp.float32, jnp.complex64),
+      eps_in_sqrt=(True, False),
+  )
+  def test_scale_by_stddev_bias_correction_dtypes_and_ad(
+      self, dtype, eps_in_sqrt
+  ):
+    params = jnp.zeros(2, dtype=dtype)
+    is_complex = jnp.issubdtype(dtype, jnp.complexfloating)
+    if is_complex:
+      grads = jnp.array([-0.5 + 0.5j, 0.5 - 0.5j], dtype=dtype)
+    else:
+      grads = jnp.array([-0.5, 0.5], dtype=dtype)
+    eps = 1e-4 if dtype == jnp.float16 else 1e-8
+    tx = transform.scale_by_stddev(
+        decay=0.99, eps=eps, eps_in_sqrt=eps_in_sqrt, bias_correction=True
+    )
+    state = tx.init(params)
+    updates, _ = jax.jit(tx.update)(grads, state)
+    self.assertEqual(updates.dtype, dtype)
+    test_utils.assert_tree_all_finite(updates)
+    if dtype == jnp.float32:
+      jac_rev = jax.jit(jax.jacrev(lambda g: tx.update(g, state)[0]))(grads)
+      jac_fwd = jax.jit(jax.jacfwd(lambda g: tx.update(g, state)[0]))(grads)
+      test_utils.assert_tree_all_finite(jac_rev)
+      test_utils.assert_tree_all_finite(jac_fwd)
+
+  @parameterized.parameters(True, False)
+  def test_scale_by_stddev_bias_correction_none_updates_and_nan_state(
+      self, eps_in_sqrt
+  ):
+    tx = transform.scale_by_stddev(
+        decay=0.99, eps=1e-8, eps_in_sqrt=eps_in_sqrt, bias_correction=True
+    )
+    params = {'a': jnp.zeros(2, dtype=jnp.float32), 'b': jnp.zeros(2)}
+    grads = {'a': jnp.array([-0.5, 0.5], dtype=jnp.float32), 'b': None}
+    updates, _ = jax.jit(tx.update)(grads, tx.init(params))
+    self.assertIsNone(updates['b'])
+    test_utils.assert_tree_all_finite(updates['a'])
+
+    nan_state = transform.ScaleByRStdDevWithCountState(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        mu=jnp.full(2, jnp.nan, dtype=jnp.float32),
+        nu=jnp.full(2, jnp.nan, dtype=jnp.float32),
+    )
+    nan_updates, _ = jax.jit(tx.update)(
+        jnp.ones(2, dtype=jnp.float32), nan_state
+    )
+    self.assertTrue(bool(jnp.all(jnp.isnan(nan_updates))))
+
 
 if __name__ == '__main__':
   absltest.main()
