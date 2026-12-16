@@ -214,16 +214,20 @@ def scale_by_stddev(
       is_first = count_inc == 1
 
       def compute_var(g, m0, n0, m, n):
+        if g is None:
+          return None
         # On step 1, nu_hat - |mu_hat|^2 simplifies without |g|^2 - |g|^2
         # cancellation to r * n0 - 2 * Re(conj(g) * r * m0) - |r * m0|^2
         # with r = decay / (1 - decay), which is identically 0 when m0 = n0 = 0.
         n_real = jnp.real(n)
         acc_dtype = jnp.float64 if n_real.dtype == jnp.float64 else jnp.float32
+        c_dtype = jnp.complex128 if acc_dtype == jnp.float64 else jnp.complex64
         r = jnp.asarray(decay, acc_dtype) / jnp.asarray(1 - decay, acc_dtype)
-        r_m0 = r * jnp.asarray(m0, jnp.result_type(m0, acc_dtype))
+        m0_acc = jnp.asarray(m0, c_dtype if jnp.iscomplexobj(m0) else acc_dtype)
+        r_m0 = (r.astype(c_dtype) if jnp.iscomplexobj(m0_acc) else r) * m0_acc
         if jnp.iscomplexobj(g) or jnp.iscomplexobj(r_m0):
           cross = jnp.real(
-              jnp.conj(jnp.asarray(g, jnp.result_type(g, acc_dtype))) * r_m0
+              jnp.conj(jnp.asarray(g, c_dtype)) * jnp.asarray(r_m0, c_dtype)
           )
         else:
           cross = jnp.asarray(g, acc_dtype) * r_m0
@@ -233,7 +237,13 @@ def scale_by_stddev(
         return jnp.maximum(jnp.where(is_first, v1, n_real - abs_sq(m)), 0.0)
 
       var = jax.tree.map(
-          compute_var, updates, state.mu, state.nu, mu_hat, nu_hat
+          compute_var,
+          updates,
+          state.mu,
+          state.nu,
+          mu_hat,
+          nu_hat,
+          is_leaf=lambda x: x is None,
       )
     else:
       count_inc = jnp.asarray(0)
@@ -244,10 +254,11 @@ def scale_by_stddev(
     if eps_in_sqrt:
       scaling = jax.tree.map(lambda v: jax.lax.rsqrt(v + eps), var)
     else:
-      # Guard sqrt at zero so reverse-mode AD stays finite when var == 0.
+      # Guard sqrt at zero so reverse-mode AD stays finite when var == 0,
+      # while still propagating NaNs.
       scaling = jax.tree.map(
           lambda v: 1
-          / (jnp.where(v > 0, jnp.sqrt(jnp.where(v > 0, v, 1.0)), 0.0) + eps),
+          / (jnp.where(v == 0, 0.0, jnp.sqrt(jnp.where(v == 0, 1.0, v))) + eps),
           var,
       )
     updates = jax.tree.map(lambda s, g: s * g, scaling, updates)

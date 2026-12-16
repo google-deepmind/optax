@@ -419,7 +419,8 @@ class TransformTest(parameterized.TestCase):
       self, dtype, eps_in_sqrt
   ):
     params = jnp.zeros(2, dtype=dtype)
-    if jnp.issubdtype(dtype, jnp.complexfloating):
+    is_complex = jnp.issubdtype(dtype, jnp.complexfloating)
+    if is_complex:
       grads = jnp.array([-0.5 + 0.5j, 0.5 - 0.5j], dtype=dtype)
     else:
       grads = jnp.array([-0.5, 0.5], dtype=dtype)
@@ -432,8 +433,33 @@ class TransformTest(parameterized.TestCase):
     self.assertEqual(updates.dtype, dtype)
     test_utils.assert_tree_all_finite(updates)
     if dtype == jnp.float32:
-      jac = jax.jit(jax.jacrev(lambda g: tx.update(g, state)[0]))(grads)
-      test_utils.assert_tree_all_finite(jac)
+      jac_rev = jax.jit(jax.jacrev(lambda g: tx.update(g, state)[0]))(grads)
+      jac_fwd = jax.jit(jax.jacfwd(lambda g: tx.update(g, state)[0]))(grads)
+      test_utils.assert_tree_all_finite(jac_rev)
+      test_utils.assert_tree_all_finite(jac_fwd)
+
+  @parameterized.parameters(True, False)
+  def test_scale_by_stddev_bias_correction_none_updates_and_nan_state(
+      self, eps_in_sqrt
+  ):
+    tx = transform.scale_by_stddev(
+        decay=0.99, eps=1e-8, eps_in_sqrt=eps_in_sqrt, bias_correction=True
+    )
+    params = {'a': jnp.zeros(2, dtype=jnp.float32), 'b': jnp.zeros(2)}
+    grads = {'a': jnp.array([-0.5, 0.5], dtype=jnp.float32), 'b': None}
+    updates, _ = jax.jit(tx.update)(grads, tx.init(params))
+    self.assertIsNone(updates['b'])
+    test_utils.assert_tree_all_finite(updates['a'])
+
+    nan_state = transform.ScaleByRStdDevWithCountState(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        mu=jnp.full(2, jnp.nan, dtype=jnp.float32),
+        nu=jnp.full(2, jnp.nan, dtype=jnp.float32),
+    )
+    nan_updates, _ = jax.jit(tx.update)(
+        jnp.ones(2, dtype=jnp.float32), nan_state
+    )
+    self.assertTrue(bool(jnp.all(jnp.isnan(nan_updates))))
 
 
 if __name__ == '__main__':
