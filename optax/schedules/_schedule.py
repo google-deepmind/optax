@@ -138,7 +138,9 @@ def polynomial_schedule(
     transition_begin = 0
 
   def schedule(count):
-    count = jnp.clip(count - transition_begin, 0, transition_steps)
+    # Clamp before subtracting to avoid unsigned wraparound.
+    count = jnp.maximum(count, transition_begin) - transition_begin
+    count = jnp.minimum(count, transition_steps)
     frac = 1 - count / transition_steps
     # pyrefly: ignore[unsupported-operation]
     return (init_value - end_value) * (frac**power) + end_value
@@ -312,7 +314,8 @@ def exponential_decay(
     clip_fn = jnp.maximum if decay_rate < 1.0 else jnp.minimum
 
   def schedule(count):
-    decreased_count = count - transition_begin
+    # Clamp before subtracting to avoid unsigned wraparound.
+    decreased_count = jnp.maximum(count, transition_begin) - transition_begin
     p = decreased_count / transition_steps
     if staircase:
       p = jnp.floor(p)

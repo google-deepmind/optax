@@ -53,6 +53,15 @@ class ConstantTest(absltest.TestCase):
 
 class PolynomialTest(absltest.TestCase):
 
+  def test_unsigned_count_with_delayed_transition(self):
+    schedule = _schedule.polynomial_schedule(
+        1.0, 0.0, power=2, transition_steps=4, transition_begin=3
+    )
+    steps = jnp.array([0, 2, 3, 5, 7, 8], dtype=jnp.uint32)
+    np.testing.assert_allclose(
+        jax.jit(jax.vmap(schedule))(steps), [1.0, 1.0, 1.0, 0.25, 0.0, 0.0]
+    )
+
   def test_linear(self):
     """Check linear schedule."""
     # Get schedule function.
@@ -180,6 +189,15 @@ class PiecewiseConstantTest(absltest.TestCase):
 
 
 class ExponentialTest(parameterized.TestCase):
+
+  def test_unsigned_count_with_delayed_transition(self):
+    schedule = _schedule.exponential_decay(
+        1.0, transition_steps=2, decay_rate=0.5, transition_begin=3
+    )
+    steps = jnp.array([0, 2, 3, 5, 7], dtype=jnp.uint32)
+    np.testing.assert_allclose(
+        jax.jit(jax.vmap(schedule))(steps), [1.0, 1.0, 1.0, 0.5, 0.25]
+    )
 
   @parameterized.parameters(False, True)
   def test_constant_schedule(self, staircase):
