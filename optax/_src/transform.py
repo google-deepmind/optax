@@ -1134,10 +1134,11 @@ def apply_every(k: jax.typing.ArrayLike = 1) -> base.GradientTransformation:
   def update_fn(updates, state, params=None):
     del params
     c = state.count % k
-    acc = c != 0
-    grad_acc = jax.tree.map(lambda g, ga: acc * ga + g, updates, state.grad_acc)
-    emit = c == (k - 1)
-    updates = jax.tree.map(lambda ga: emit * ga, grad_acc)
+    # Multiplying by zero would turn a nonfinite sum into NaN.
+    zeros = optax.tree.zeros_like(state.grad_acc)
+    grad_acc = optax.tree.where(c == 0, zeros, state.grad_acc)
+    grad_acc = optax.tree.add(grad_acc, updates)
+    updates = optax.tree.where(c == k - 1, grad_acc, zeros)
     count_inc = numerics.safe_increment(state.count)
     # pyrefly: ignore[unsupported-operation]
     return updates, ApplyEvery(count=count_inc % k, grad_acc=grad_acc)
