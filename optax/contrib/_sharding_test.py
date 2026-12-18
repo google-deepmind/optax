@@ -61,7 +61,9 @@ class ContribShardingTest(parameterized.TestCase):
     mesh = jax.make_mesh(
         (8,), ('x',), axis_types=(jax.sharding.AxisType.Explicit,)
     )
-    sharding = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec(None, 'x'))
+    sharding = jax.sharding.NamedSharding(
+        mesh, jax.sharding.PartitionSpec(None, 'x')
+    )
 
     with jax.set_mesh(mesh):
       params = jnp.zeros((2, 8, 4), dtype=jnp.bfloat16, out_sharding=sharding)
@@ -75,7 +77,9 @@ class ContribShardingTest(parameterized.TestCase):
 
   def test_bf16_master_weights_remainder_follows_param_sharding(self):
     mesh = jax.make_mesh((8,), ('x',))
-    sharding = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec(None, 'x'))
+    sharding = jax.sharding.NamedSharding(
+        mesh, jax.sharding.PartitionSpec(None, 'x')
+    )
     w = jax.random.normal(jax.random.key(0), (16, 64)).astype(jnp.bfloat16)
     params = {'w': w, 'b': jnp.zeros((64,), jnp.float32)}
     opt = contrib.bf16_master_weights(alias.adam(1e-4))
