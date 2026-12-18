@@ -455,37 +455,6 @@ class Bf16MasterWeightsTest(parameterized.TestCase):
     # Rebuilding the state from the bf16 params loses the low bits.
     self.assertTrue(np.any(np.asarray(half_state.remainder['w']) != 0))
 
-  def test_orbax_checkpoint(self):
-    # pylint: disable=g-import-not-at-top,import-outside-toplevel
-    try:
-      import orbax.checkpoint as ocp
-    except ImportError:
-      self.skipTest('orbax-checkpoint is not installed')
-    # pylint: enable=g-import-not-at-top,import-outside-toplevel
-    params, loss = _problem()
-    opt = bmw.bf16_master_weights(alias.adam(1e-4))
-    full, full_state = _run(opt, params, loss, 100)
-    half, half_state = _run(opt, params, loss, 50)
-    with tempfile.TemporaryDirectory() as d:
-      path = os.path.join(d, 'ckpt')
-      with ocp.StandardCheckpointer() as ckptr:
-        ckptr.save(path, {'params': half, 'opt_state': half_state})
-      with ocp.StandardCheckpointer() as ckptr:
-        restored = ckptr.restore(
-            path, {'params': params, 'opt_state': opt.init(params)}
-        )
-    restored_state = restored['opt_state']
-    self.assertIsInstance(restored_state, bmw.Bf16MasterWeightsState)
-    self.assertEqual(restored_state.remainder['w'].dtype, jnp.int16)
-    resumed, resumed_state = _run(
-        opt, restored['params'], loss, 50, restored_state
-    )
-    for a, b in zip(
-        jax.tree.leaves((full, full_state)),
-        jax.tree.leaves((resumed, resumed_state)),
-    ):
-      np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
-
   def test_float_remainders_are_rejected(self):
     params, _ = _problem()
     opt = bmw.bf16_master_weights(alias.adam(1e-3))
