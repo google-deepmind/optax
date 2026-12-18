@@ -1038,8 +1038,11 @@ def ctc_loss_with_forward_probs(
 
   # repeat[b, n] == 1.0 when label[b, n] == label[b, n+1].
   # pyrefly: ignore[bad-index]
-  repeat = (labels[:, :-1] == labels[:, 1:]).astype(jnp.float32)
+  repeat = labels[:, :-1] == labels[:, 1:]
   repeat = jnp.pad(repeat, ((0, 0), (0, 1)))
+  # Select transition penalties to avoid 0 * -inf for exact log-zero.
+  epsilon_penalty = jnp.where(repeat, log_epsilon, 0.0)
+  blank_penalty = jnp.where(repeat, 0.0, log_epsilon)
 
   logprobs_phi = logprobs[:, :, blank_id : blank_id + 1]  # [B, T, 1]
   logprobs_phi = jnp.transpose(logprobs_phi, (1, 0, 2))  # [T, B, 1]
@@ -1079,7 +1082,7 @@ def ctc_loss_with_forward_probs(
     prev_phi, prev_emit = prev
     # emit-to-phi epsilon transition, except if the next label is repetition
     prev_phi_orig = prev_phi
-    prev_phi = update_phi_score(prev_phi, prev_emit + log_epsilon * repeat)
+    prev_phi = update_phi_score(prev_phi, prev_emit + epsilon_penalty)
 
     logprob_emit, logprob_phi, pad = x
 
@@ -1091,7 +1094,7 @@ def ctc_loss_with_forward_probs(
     next_phi = prev_phi + logprob_phi
     # emit-to-phi blank transition only when the next label is repetition
     next_phi = update_phi_score(
-        next_phi, prev_emit + logprob_phi + log_epsilon * (1.0 - repeat)
+        next_phi, prev_emit + logprob_phi + blank_penalty
     )
 
     pad = pad.reshape((batchsize, 1))
