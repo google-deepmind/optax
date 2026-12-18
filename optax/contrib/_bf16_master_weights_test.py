@@ -30,6 +30,7 @@ from optax._src import update
 from optax.contrib import _bf16_master_weights as bmw
 from optax.schedules import _inject
 from optax.transforms import _accumulation
+from optax.transforms import _conditionality
 from optax.transforms import _masking
 
 
@@ -158,6 +159,25 @@ class SplitCombineTest(parameterized.TestCase):
         _bf16_bits(hi)[not_tie], _bf16_bits(x.astype(jnp.bfloat16))[not_tie]
     )
 
+  def test_round_to_nearest_even_cannot_fit_int16(self):
+    # Under round-to-nearest-even, 2^16 + 1 float32 values round to an even
+    # bfloat16 such as 1.0: both ties next to it round to it. A remainder
+    # keyed on the bfloat16 value has only 2^16 int16 codes, so ties cannot go
+    # to even; they round away from zero instead.
+    k = 0x3F80  # 1.0, even
+    bits = np.arange((k << 16) - 32768, (k << 16) + 32769, dtype=np.uint32)
+    x = jax.lax.bitcast_convert_type(jnp.asarray(bits), jnp.float32)
+    rne = _bf16_bits(x.astype(jnp.bfloat16))
+    self.assertTrue(np.all(rne == k))
+    self.assertEqual(len(bits), (1 << 16) + 1)
+    hi, rem = bmw._split(x)
+    # Only the upper tie differs from round-to-nearest-even, by one spacing,
+    # and the float32 value is still kept exactly.
+    differs = _bf16_bits(hi) != rne
+    np.testing.assert_array_equal(bits[differs], [(k << 16) + 0x8000])
+    self.assertEqual(_bf16_bits(hi)[differs][0], k + 1)
+    np.testing.assert_array_equal(_f32_bits(bmw._combine(hi, rem)), bits)
+
   def test_round_trip_random_bits(self):
     bits = np.random.default_rng(1).integers(
         0, 1 << 32, 1 << 22, dtype=np.uint32
@@ -225,7 +245,7 @@ class StepTest(parameterized.TestCase):
     qf = np.asarray(q, np.float32)
     nan = np.isnan(pf) | np.isnan(qf)
     # Unchanged values stay put, -0, inf and NaN included. (Subnormals may be
-    # flushed to zero by the backend's float32 arithmetic, as on CPU and TPU.)
+    # flushed to zero by the backend's float32 arithmetic.)
     subnormal = (pf != 0) & (np.abs(pf) < 2.0**-126)
     same = (_bf16_bits(p) == _bf16_bits(q)) & ~subnormal
     np.testing.assert_array_equal(_bf16_bits(landed)[same], _bf16_bits(p)[same])
@@ -567,8 +587,69 @@ class Bf16MasterWeightsTest(parameterized.TestCase):
     )
     out, state = _run(opt, params, loss, 5)
     self.assertEqual(bmw.bf16_master_params(out, state)['w'].dtype, jnp.float32)
-    with self.assertRaisesRegex(ValueError, 'exactly one'):
+    with self.assertRaisesRegex(ValueError, 'more than one'):
       bmw.bf16_master_params(out, (state, state))
+    with self.assertRaisesRegex(ValueError, 'no Bf16MasterWeightsState'):
+      bmw.bf16_master_params(out, ())
+
+  def test_init_on_other_dtype_is_rejected(self):
+    params, _ = _problem()
+    f32 = jax.tree.map(lambda p: p.astype(jnp.float32), params)
+    opt = bmw.bf16_master_weights(alias.adam(1e-3))
+    state = opt.init(f32)  # Then the model is cast to bf16.
+    with self.assertRaisesRegex(ValueError, 'no remainder'):
+      opt.update(params, state, params)
+    with self.assertRaisesRegex(ValueError, 'no remainder'):
+      bmw.bf16_master_params(params, state)
+
+  def test_apply_if_finite_inside(self):
+    params, loss = _problem()
+    inner = lambda: _conditionality.apply_if_finite(
+        alias.adam(1e-4), max_consecutive_errors=5
+    )
+    opt = bmw.bf16_master_weights(inner())
+    out, state = _run(opt, params, loss, 20)
+    ref_master, _ = _run_reference(inner(), params, loss, 20)
+    got = bmw.bf16_master_params(out, state)
+    for k in params:
+      np.testing.assert_array_equal(_f32_bits(got[k]), _f32_bits(ref_master[k]))
+    # A non-finite gradient is skipped: params and remainders stay as they are.
+    bad = jax.tree.map(lambda p: jnp.full_like(p, jnp.nan), out)
+    updates, new_state = jax.jit(opt.update)(bad, state, out)
+    new_params = update.apply_updates(out, updates)
+    for a, b in zip(
+        jax.tree.leaves((out, state.remainder)),
+        jax.tree.leaves((new_params, new_state.remainder)),
+    ):
+      np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+
+  def test_multi_transform_lookup(self):
+    params, loss = _problem()
+    labels = {'w': 'a', 'b': 'b', 'scale': 'b'}
+    opt = combine.partition(
+        {
+            'a': bmw.bf16_master_weights(alias.adam(1e-4)),
+            'b': bmw.bf16_master_weights(alias.sgd(1e-3)),
+        },
+        labels,
+    )
+    out, state = _run(opt, params, loss, 20)
+    got = bmw.bf16_master_params(out, state)
+    self.assertEqual(got['w'].dtype, jnp.float32)
+    self.assertEqual(got['b'].dtype, jnp.float32)
+    self.assertEqual(got['scale'].dtype, jnp.float32)
+    self.assertTrue(
+        np.any(np.asarray(got['w']) != np.asarray(out['w'], np.float32))
+    )
+
+  def test_inject_hyperparams_outside_lookup(self):
+    params, loss = _problem()
+    opt = _inject.inject_hyperparams(bmw.bf16_master_weights)(alias.adam(1e-4))
+    out, state = _run(opt, params, loss, 20)
+    ref_master, _ = _run_reference(alias.adam(1e-4), params, loss, 20)
+    got = bmw.bf16_master_params(out, state)
+    for k in params:
+      np.testing.assert_array_equal(_f32_bits(got[k]), _f32_bits(ref_master[k]))
 
 
 if __name__ == '__main__':

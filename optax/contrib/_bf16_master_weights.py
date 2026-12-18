@@ -46,6 +46,11 @@ class Bf16MasterWeightsState(NamedTuple):
   inner_state: base.OptState
 
 
+class _Pair(NamedTuple):
+  update: Any
+  remainder: Any
+
+
 def _is_bf16(x: Any) -> bool:
   return getattr(x, 'dtype', None) == jnp.bfloat16
 
@@ -94,9 +99,12 @@ def _split(x: jax.Array) -> tuple[jax.Array, jax.Array]:
 def _combine(hi: jax.Array, remainder: jax.Array) -> jax.Array:
   """Inverse of :func:`_split`: rebuilds the float32 master weight.
 
-  If ``(hi, remainder)`` is not a pair that :func:`_split` can return (for
-  instance, the parameter was changed outside of the optimizer), the remainder
-  does not belong to ``hi`` and the master weight falls back to ``hi``.
+  Only pairs that :func:`_split` can return are meaningful. The others (a
+  remainder that would push a signed zero across the sign bit, or an infinity
+  or NaN into another class) fall back to ``hi`` instead of giving a garbage
+  or NaN bit pattern. For any other finite ``hi`` every remainder is valid, so
+  a parameter changed outside of the optimizer keeps its stale remainder, an
+  error of at most half a bfloat16 spacing.
 
   Args:
     hi: a bfloat16 array.
@@ -117,7 +125,9 @@ def _combine(hi: jax.Array, remainder: jax.Array) -> jax.Array:
   return jnp.where(consistent, master, _bf16_to_f32(hi))
 
 
-def _step(param: jax.Array, new_master: jax.Array) -> tuple[jax.Array, ...]:
+def _step(
+    param: jax.Array, new_master: jax.Array
+) -> tuple[jax.Array, jax.Array]:
   """Returns the float32 update for ``param`` and the new remainder."""
   new_hi, new_remainder = _split(new_master)
   param_bits = jax.lax.bitcast_convert_type(param, jnp.uint16)
@@ -138,6 +148,12 @@ def _step(param: jax.Array, new_master: jax.Array) -> tuple[jax.Array, ...]:
 
 def _check_leaf(param: Any, remainder: Any) -> None:
   if _is_masked(remainder):
+    if _is_bf16(param):
+      raise ValueError(
+          'bf16_master_weights: a bfloat16 parameter has no remainder. Was'
+          ' the state initialized on parameters of another dtype? Call init'
+          ' on the bfloat16 parameters.'
+      )
     return
   if not _is_bf16(param):
     raise ValueError(
@@ -189,7 +205,10 @@ def bf16_master_weights(
   subnormals to zero, where ``p' - p`` is subnormal. In these cases the
   remainder is computed against the value the parameter actually lands on, so
   the state stays consistent; after a large shrink the master weight is off
-  by at most one float32 spacing of the old parameter.
+  by at most one float32 spacing of the old parameter. A parameter that
+  rounded up to infinity (masters within half a bfloat16 spacing of the
+  float32 maximum) cannot come back to a finite value through an update and
+  becomes NaN.
 
   The trajectory of the master weights is then bit-identical to training
   float32 parameters with ``optimizer`` on gradients computed at the rounded
@@ -199,6 +218,16 @@ def bf16_master_weights(
 
   Parameters of any other dtype pass through to ``optimizer`` unchanged and
   have no remainder.
+
+  Args:
+    optimizer: The optimizer to run on the float32 master weights. Its state
+      is initialized on float32 copies of the bfloat16 parameters, so its
+      accumulators are float32 unless it sets their dtype itself (for
+      instance with ``mu_dtype``).
+
+  Returns:
+    A :class:`optax.GradientTransformationExtraArgs` whose state is a
+    :class:`Bf16MasterWeightsState`. Its update needs ``params``.
 
   Examples:
     >>> import optax
@@ -217,15 +246,9 @@ def bf16_master_weights(
     >>> optax.contrib.bf16_master_params(params, opt_state)
     Array([0.99001956, 1.9900115 , 2.9900138 ], dtype=float32)
 
-  Args:
-    optimizer: The optimizer to run on the float32 master weights. Its state
-      is initialized on float32 copies of the bfloat16 parameters, so its
-      accumulators are float32 unless it sets their dtype itself (for
-      instance with ``mu_dtype``).
-
-  Returns:
-    A :class:`optax.GradientTransformationExtraArgs` whose state is a
-    :class:`Bf16MasterWeightsState`. Its update needs ``params``.
+  References:
+    Transformer Engine, `FusedAdam
+    <https://docs.nvidia.com/deeplearning/transformer-engine/user-guide/api/pytorch.html#transformer_engine.pytorch.optimizers.FusedAdam>`_
 
   .. warning::
     The master weight is the pair (bfloat16 parameter, remainder): neither
@@ -235,6 +258,13 @@ def bf16_master_weights(
       :func:`optax.apply_updates` (as :class:`flax.nnx.Optimizer` does). Put
       this wrapper last, around the whole optimizer: a transformation chained
       after it would change the updates.
+    * For bfloat16 parameters the updates are float32, so wrappers that pick
+      between the inner updates and zeros of the gradients' dtype with
+      ``lax.cond`` (:func:`optax.apply_if_finite`,
+      :func:`optax.conditionally_mask`, :func:`optax.conditionally_transform`)
+      fail around this wrapper. Put them inside it instead, where the
+      gradients are float32: ``bf16_master_weights(apply_if_finite(adam(...),
+      ...))``. :class:`optax.MultiSteps` works both inside and outside.
     * Save and restore the parameters and the optimizer state together, with
       the remainders as int16 (the update rejects remainders of any other
       dtype). Restoring only the parameters and calling ``init`` again throws
@@ -245,10 +275,6 @@ def bf16_master_weights(
     This is the same representation as ``store_param_remainders`` in NVIDIA
     Transformer Engine's ``FusedAdam``, used by Megatron-LM's precision-aware
     optimizer.
-
-  References:
-    Transformer Engine, `FusedAdam
-    <https://docs.nvidia.com/deeplearning/transformer-engine/user-guide/api/pytorch.html#transformer_engine.pytorch.optimizers.FusedAdam>`_
   """
   optimizer = base.with_extra_args_support(optimizer)
 
@@ -287,19 +313,18 @@ def bf16_master_weights(
     # The new master is what float32 training would hold after this step.
     new_master = update_lib.apply_updates(master, inner_updates)
 
-    new_updates = jax.tree.map(
-        lambda p, r, u, m: u if _is_masked(r) else _step(p, m)[0],
+    pairs = jax.tree.map(
+        lambda p, r, u, m: _Pair(u, r)
+        if _is_masked(r)
+        else _Pair(*_step(p, m)),
         params,
         state.remainder,
         inner_updates,
         new_master,
     )
-    new_remainder = jax.tree.map(
-        lambda p, r, m: r if _is_masked(r) else _step(p, m)[1],
-        params,
-        state.remainder,
-        new_master,
-    )
+    is_pair = lambda x: isinstance(x, _Pair)
+    new_updates = jax.tree.map(lambda x: x.update, pairs, is_leaf=is_pair)
+    new_remainder = jax.tree.map(lambda x: x.remainder, pairs, is_leaf=is_pair)
     return new_updates, Bf16MasterWeightsState(
         remainder=new_remainder, inner_state=inner_state
     )
@@ -329,9 +354,9 @@ def bf16_master_params(
   Args:
     params: The bfloat16 parameters.
     opt_state: The optimizer state: a :class:`Bf16MasterWeightsState`, or any
-      state that contains exactly one, such as the state of an
-      :func:`optax.chain`, :class:`optax.MultiSteps` or
-      :func:`optax.inject_hyperparams` around it.
+      state that contains them, such as the state of an :func:`optax.chain`,
+      :class:`optax.MultiSteps` or :func:`optax.inject_hyperparams` around
+      it, or of an :func:`optax.multi_transform` with one per partition.
 
   Returns:
     The parameters with every bfloat16 leaf replaced by its float32 master
@@ -341,12 +366,27 @@ def bf16_master_params(
   found = [
       x for x in jax.tree.leaves(opt_state, is_leaf=is_state) if is_state(x)
   ]
-  if len(found) != 1:
+  if not found:
     raise ValueError(
-        'bf16_master_params: expected exactly one Bf16MasterWeightsState in'
-        f' opt_state, found {len(found)}.'
+        'bf16_master_params: no Bf16MasterWeightsState in opt_state.'
     )
-  remainder = found[0].remainder
+
+  def merge(*remainders):
+    # Under multi_transform each state holds the remainders of its own
+    # partition and MaskedNode elsewhere.
+    present = [r for r in remainders if not (r is None or _is_masked(r))]
+    if len(present) > 1:
+      raise ValueError(
+          'bf16_master_params: a parameter has remainders in more than one'
+          ' Bf16MasterWeightsState.'
+      )
+    return present[0] if present else remainders[0]
+
+  remainder = jax.tree.map(
+      merge,
+      *[s.remainder for s in found],
+      is_leaf=lambda x: x is None or _is_masked(x),
+  )
   jax.tree.map(_check_leaf, params, remainder)
   return jax.tree.map(
       lambda p, r: p if _is_masked(r) else _combine(p, r), params, remainder
