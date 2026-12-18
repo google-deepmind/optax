@@ -1291,6 +1291,19 @@ class CTCTest(parameterized.TestCase):
     np.random.seed(1234)
     self._rtol = 5e-3 if jax.default_backend() != 'cpu' else 1e-6
 
+  def test_exact_log_zero(self):
+    # The only alignment for two repeated labels in three frames is 1, 0, 1.
+    def loss_fn(logits):
+      return _classification.ctc_loss(
+          logits, jnp.zeros((1, 3)), jnp.array([[1, 1]]), jnp.zeros((1, 2)),
+          log_epsilon=-jnp.inf,
+      ).sum()
+
+    loss, grad = jax.value_and_grad(loss_fn)(jnp.zeros((1, 3, 3)))
+    expected_grad = 1 / 3 - jax.nn.one_hot(jnp.array([[1, 0, 1]]), 3)
+    np.testing.assert_allclose(loss, 3 * np.log(3), rtol=self._rtol)
+    np.testing.assert_allclose(grad, expected_grad, rtol=self._rtol)
+
   @parameterized.product(
       dtype=(jnp.float32, jnp.float64),
       use_jit=(False, True),
