@@ -96,6 +96,12 @@ _MAIN_OPTIMIZERS_UNDER_TEST += [
         'wrapper_name': 'reduce_on_plateau',
         'wrapper_kwargs': {},
     },
+    {
+        'opt_name': 'sgd',
+        'opt_kwargs': {'learning_rate': 1e-3},
+        'wrapper_name': 'bf16_master_weights',
+        'wrapper_kwargs': {},
+    },
 ]
 
 # Adding here instantiations of wrappers with any base optimizer
@@ -434,7 +440,12 @@ class ContribTest(parameterized.TestCase):
     else:
       update_fn = opt.update
     updates, _ = jax.jit(update_fn)(grads, state, params, **update_kwargs)
-    self.assertEqual(updates.dtype, params.dtype)
+    if wrapper_name == 'bf16_master_weights' and dtype == jnp.bfloat16:
+      # Its updates are float32 on purpose, so that optax.apply_updates lands
+      # the bfloat16 params exactly on the rounded float32 master weights.
+      self.assertEqual(updates.dtype, jnp.float32)
+    else:
+      self.assertEqual(updates.dtype, params.dtype)
 
   @parameterized.product(
       _MAIN_OPTIMIZERS_UNDER_TEST, dtype=('bfloat16', 'float32')
