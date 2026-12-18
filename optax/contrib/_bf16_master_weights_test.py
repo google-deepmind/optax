@@ -42,6 +42,10 @@ def _bf16_bits(x):
   return np.asarray(jax.lax.bitcast_convert_type(x, jnp.uint16))
 
 
+def _bf16_bits_jnp(x):
+  return jax.lax.bitcast_convert_type(x, jnp.uint16)
+
+
 def _round_half_away(x):
   """Reference bf16 rounding of float32 `x`: nearest, ties away from zero."""
   bits = jax.lax.bitcast_convert_type(x, jnp.uint32)
@@ -186,6 +190,33 @@ class SplitCombineTest(parameterized.TestCase):
     back = jax.jit(lambda x: bmw._combine(*bmw._split(x)))(x)
     is_nan = np.isnan(np.asarray(x))
     np.testing.assert_array_equal(_f32_bits(back)[~is_nan], bits[~is_nan])
+
+  def test_combine_matches_round_trip_definition(self):
+    # _combine keeps (hi << 16) + r exactly when _split gives back (hi, r),
+    # and falls back to hi otherwise: check every bf16 value with edge and
+    # random remainders.
+    rems = np.array([-32768, -32767, -2, -1, 0, 1, 2, 32766, 32767], np.int16)
+    rng = np.random.default_rng(5)
+    rems = np.concatenate([rems, rng.integers(-32768, 32768, 23, np.int16)])
+    his = np.arange(1 << 16, dtype=np.uint32).astype(np.uint16)
+    hi = jax.lax.bitcast_convert_type(
+        jnp.asarray(np.repeat(his, len(rems))), jnp.bfloat16
+    )
+    rem = jnp.asarray(np.tile(rems, len(his)))
+
+    def reference(hi, rem):
+      bits = (
+          jax.lax.bitcast_convert_type(hi, jnp.uint16).astype(jnp.uint32) << 16
+      ) + rem.astype(jnp.int32).astype(jnp.uint32)
+      master = jax.lax.bitcast_convert_type(bits, jnp.float32)
+      hi2, rem2 = bmw._split(master)
+      ok = (_bf16_bits_jnp(hi2) == _bf16_bits_jnp(hi)) & (rem2 == rem)
+      return jnp.where(ok, master, bmw._bf16_to_f32(hi))
+
+    np.testing.assert_array_equal(
+        _f32_bits(jax.jit(bmw._combine)(hi, rem)),
+        _f32_bits(jax.jit(reference)(hi, rem)),
+    )
 
   def test_inconsistent_pairs_fall_back_to_param(self):
     hi = jnp.array(

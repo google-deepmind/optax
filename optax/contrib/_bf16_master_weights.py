@@ -118,11 +118,11 @@ def _combine(hi: jax.Array, remainder: jax.Array) -> jax.Array:
       jnp.int32
   ).astype(jnp.uint32)
   master = jax.lax.bitcast_convert_type(bits, jnp.float32)
-  hi_again, remainder_again = _split(master)
-  consistent = (
-      jax.lax.bitcast_convert_type(hi_again, jnp.uint16) == hi_bits
-  ) & (remainder_again == remainder)
-  return jnp.where(consistent, master, _bf16_to_f32(hi))
+  # Adding any int16 remainder to a non-NaN bfloat16 value gives a pair that
+  # _split returns, except where the sum leaves the class of ``hi``: past the
+  # sign bit of a zero or past an infinity. Those sums, and only those, are NaN
+  # bit patterns, so a NaN result means the pair is not a valid one.
+  return jnp.where(jnp.isnan(master), _bf16_to_f32(hi), master)
 
 
 def _step(
