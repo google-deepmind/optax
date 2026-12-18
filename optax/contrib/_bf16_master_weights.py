@@ -51,6 +51,10 @@ class _Pair(NamedTuple):
   remainder: Any
 
 
+def _dtype_name(x):
+  return getattr(x, 'dtype', type(x))
+
+
 def _is_bf16(x: Any) -> bool:
   return getattr(x, 'dtype', None) == jnp.bfloat16
 
@@ -158,13 +162,13 @@ def _check_leaf(param: Any, remainder: Any) -> None:
   if not _is_bf16(param):
     raise ValueError(
         'bf16_master_weights: a parameter with a remainder must be bfloat16,'
-        f' got {getattr(param, "dtype", type(param))}. Apply the updates with'
+        f' got {_dtype_name(param)}. Apply the updates with'
         ' optax.apply_updates, which keeps the parameter dtype.'
     )
   if getattr(remainder, 'dtype', None) != jnp.int16:
     raise ValueError(
         'bf16_master_weights: remainders must be int16, got'
-        f' {getattr(remainder, "dtype", type(remainder))}. They hold the low'
+        f' {_dtype_name(remainder)}. They hold the low'
         ' bits of the float32 master weights, not the weights themselves:'
         ' save and restore them with their own dtype.'
     )
