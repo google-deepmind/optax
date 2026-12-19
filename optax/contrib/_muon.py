@@ -124,6 +124,7 @@ def polar_express_coeffs(
     optimizer = optax.contrib.muon(
         learning_rate=0.02,
         ns_coeffs=coeffs,
+        ns_steps=12,
     )
 
   Args:
@@ -543,9 +544,8 @@ def scale_by_muon(
 
   Args:
     ns_coeffs: Coefficients for the Newton-schulz method.
-    ns_steps: Number of Newton-schulz iterations. If `ns_coeffs` has shape
-      (n, 3), its first `ns_steps` rows are used and `n >= ns_steps` is
-      required.
+    ns_steps: Number of Newton-schulz iterations.
+      Ignored if `ns_coeffs` is a tuple of tuples.
     beta: Decay rate for the exponentially weighted average of grads.
     eps: Term added to denominators to improve numerical stability.
     mu_dtype: Data type of the momentum accumulator.
@@ -604,10 +604,10 @@ def scale_by_muon(
       )
     if ns_coeffs_.ndim == 2:
       # pyrefly: ignore[unsupported-operation]
-      if ns_coeffs_.shape[0] < ns_steps:
+      if not ns_coeffs_.shape[0] <= ns_steps:
         raise ValueError(f'Not enough coeffs to perform {ns_steps} steps')
       # pyrefly: ignore[unsupported-operation]
-      ns_coeffs_ = ns_coeffs_[:ns_steps]
+      ns_coeffs_ = ns_coeffs_[-ns_steps:]
 
     return MuonState(
         count=jnp.zeros([], jnp.int32),
@@ -714,9 +714,8 @@ def muon(
       the default cushion; for custom ``l``, ``cushion``, or
       ``num_iters``, call :func:`polar_express_coeffs` directly and pass
       the result as ``ns_coeffs``.
-    ns_steps: Number of Newton-schulz iterations. If `ns_coeffs` has shape
-      (n, 3), its first `ns_steps` rows are used and `n >= ns_steps` is
-      required.
+    ns_steps: Number of Newton-schulz iterations.
+      Ignored if `ns_coeffs` is a tuple of tuples.
     beta: Decay rate for the exponentially weighted average of grads.
     eps: Term added to the denominator to improve numerical stability.
     weight_decay: Strength of the weight decay regularization. Note that this
