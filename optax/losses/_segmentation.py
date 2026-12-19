@@ -249,6 +249,12 @@ def multiclass_generalized_dice_loss(
   # Add small epsilon to avoid division by zero
   epsilon = 1e-7
   class_weights = 1.0 / (class_frequencies**2 + epsilon)
+  # A class absent from the targets would get a weight of ~1/epsilon and
+  # swamp every other class, so give it the largest weight among present ones.
+  present = class_frequencies > 0
+  largest_present = jnp.max(jnp.where(present, class_weights, 0.0))
+  class_weights = jnp.where(present, class_weights, largest_present)
+  class_weights = jnp.where(jnp.any(present), class_weights, 1.0)
 
   # Normalize weights
   class_weights = class_weights / jnp.sum(class_weights) * len(class_weights)

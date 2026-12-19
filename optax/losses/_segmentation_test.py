@@ -312,6 +312,29 @@ class DiceLossTest(parameterized.TestCase):
     # Should be different from regular dice loss due to weighting
     self.assertFalse(jnp.allclose(gdl_loss, regular_loss))
 
+  def test_generalized_dice_loss_class_absent_from_targets(self):
+    """An absent class must not zero out the weights of the present ones."""
+    labels = jnp.array([[[0, 0, 1, 1]] * 4])
+    targets = jax.nn.one_hot(labels, 3)
+    correct = 8.0 * jax.nn.one_hot(labels, 3)
+    swapped = 8.0 * jax.nn.one_hot(1 - labels, 3)
+
+    loss_correct = _segmentation.multiclass_generalized_dice_loss(
+        correct, targets
+    )
+    loss_swapped = _segmentation.multiclass_generalized_dice_loss(
+        swapped, targets
+    )
+
+    self.assertGreater(float(loss_swapped), 0.3)
+    self.assertLess(float(loss_correct), 0.05)
+
+  def test_generalized_dice_loss_all_zero_targets_is_finite(self):
+    predictions = jax.random.normal(self.key, (1, 4, 4, 3))
+    targets = jnp.zeros((1, 4, 4, 3))
+    loss = _segmentation.multiclass_generalized_dice_loss(predictions, targets)
+    self.assertTrue(jnp.isfinite(loss))
+
   def test_edge_cases(self):
     """Test edge cases."""
     # All zeros target
