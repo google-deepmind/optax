@@ -408,8 +408,9 @@ def scale_by_muon(
 
   Args:
     ns_coeffs: Coefficients for the Newton-schulz method.
-    ns_steps: Number of Newton-schulz iterations.
-      Ignored if `ns_coeffs` is a tuple of tuples.
+    ns_steps: Number of Newton-schulz iterations. If `ns_coeffs` has shape
+      (n, 3), its first `ns_steps` rows are used and `n >= ns_steps` is
+      required.
     beta: Decay rate for the exponentially weighted average of grads.
     eps: Term added to denominators to improve numerical stability.
     mu_dtype: Data type of the momentum accumulator.
@@ -467,10 +468,10 @@ def scale_by_muon(
       )
     if ns_coeffs_.ndim == 2:
       # pyrefly: ignore[unsupported-operation]
-      if not ns_coeffs_.shape[0] <= ns_steps:
+      if ns_coeffs_.shape[0] < ns_steps:
         raise ValueError(f'Not enough coeffs to perform {ns_steps} steps')
       # pyrefly: ignore[unsupported-operation]
-      ns_coeffs_ = ns_coeffs_[-ns_steps:]
+      ns_coeffs_ = ns_coeffs_[:ns_steps]
 
     return MuonState(
         count=jnp.zeros([], jnp.int32),
@@ -573,8 +574,9 @@ def muon(
       iterations with a scheduler, see :func:`optax.scale_by_learning_rate`.
     ns_coeffs: Coefficients for the Newton-schulz method (can be a string
       indicator for a preset). Existing presets: `muon`, `dion`.
-    ns_steps: Number of Newton-schulz iterations.
-      Ignored if `ns_coeffs` is a tuple of tuples.
+    ns_steps: Number of Newton-schulz iterations. If `ns_coeffs` has shape
+      (n, 3), its first `ns_steps` rows are used and `n >= ns_steps` is
+      required.
     beta: Decay rate for the exponentially weighted average of grads.
     eps: Term added to the denominator to improve numerical stability.
     weight_decay: Strength of the weight decay regularization. Note that this

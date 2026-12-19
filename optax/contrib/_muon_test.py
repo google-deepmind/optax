@@ -423,6 +423,15 @@ class MuonTest(parameterized.TestCase):
     self.assertLess(ortho_error, 1e-3,
                     f'Orthogonality error too high: {ortho_error}')
 
+  def test_2d_ns_coeffs_uses_first_ns_steps_rows(self):
+    """Per-step schedules run from the first iteration onward."""
+    params = {'w': jnp.ones((4, 3))}
+    coeffs = jnp.arange(24, dtype=jnp.float32).reshape(8, 3)
+    state = _muon.scale_by_muon(ns_coeffs=coeffs, ns_steps=5).init(params)
+    np.testing.assert_array_equal(state.ns_coeffs, coeffs[:5])
+    with self.assertRaisesRegex(ValueError, 'Not enough coeffs'):
+      _muon.scale_by_muon(ns_coeffs=coeffs[:3], ns_steps=5).init(params)
+
 
 if __name__ == '__main__':
   absltest.main()
