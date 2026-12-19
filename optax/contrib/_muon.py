@@ -50,7 +50,7 @@ _DION_NS_COEFFS = [
 ]
 
 
-def _optimal_quintic(l, u):
+def _optimal_quintic(l: float, u: float) -> tuple[float, float, float]:
   r"""Optimal quintic coefficients for the Newton-Schulz iteration.
 
   Uses a simplified Remez algorithm to find coefficients (a, b, c) for the
@@ -79,33 +79,33 @@ def _optimal_quintic(l, u):
   q = (3 * l + u) / 4
   r = (l + 3 * u) / 4
   max_iter = 1000
-  e, old_e, n_iter = np.inf, None, 0
-  while old_e is None or abs(old_e - e) > 1e-15:
-    if n_iter >= max_iter:
-      break
+  e, n_iter = np.inf, 0
+  while True:
     n_iter += 1
-    old_e = e
     lhs = np.array([
         [l, l**3, l**5, 1],
         [q, q**3, q**5, -1],
         [r, r**3, r**5, 1],
         [u, u**3, u**5, -1],
     ])
-    a, b, c, e = np.linalg.solve(lhs, np.ones(4))
+    a, b, c, new_e = np.linalg.solve(lhs, np.ones(4))
     q, r = np.sqrt(
         (-3 * b + np.array([-1, 1]) * np.sqrt(9 * b**2 - 20 * a * c))
         / (10 * c)
     )
+    if abs(new_e - e) <= 1e-15 or n_iter >= max_iter:
+      break
+    e = new_e
   return float(a), float(b), float(c)
 
 
 def polar_express_coeffs(
-    l=1e-3,
-    num_iters=8,
+    l: float = 1e-3,
+    num_iters: int = 8,
     *,
-    safety_factor_eps=2e-2,
-    cushion=0.02407327424182761,
-):
+    safety_factor_eps: float = 2e-2,
+    cushion: float = 0.02407327424182761,
+) -> list[tuple[float, float, float]]:
   r"""Compute PolarExpress optimal Newton-Schulz coefficients.
 
   Computes per-iteration optimal quintic coefficients for the Newton-Schulz
@@ -134,7 +134,7 @@ def polar_express_coeffs(
     safety_factor_eps: Epsilon for the safety factor ``1 + eps`` applied to
       all iterations except the last. Contracts the polynomial slightly to
       ensure convergence under floating-point round-off errors. See
-      Section 4.4 of Amsel et al., 2025. Defaults to ``1e-2``.
+      Section 4.4 of Amsel et al., 2025. Defaults to ``2e-2``.
     cushion: Minimum fraction of ``u`` used as the lower bound when
       computing each iteration's optimal polynomial. When
       ``cushion * u > l``, a rescaler is applied to maintain the correct
@@ -222,10 +222,12 @@ def _normalize_axes(x: jax.Array, dim_nums: MuonDimensionNumbers) -> tuple[
   """Normalize axes in dimension numbers to two tuples of non-negative ints."""
   if isinstance(dim_nums.reduction_axis, int):
     dim_nums = dim_nums._replace(reduction_axis=(dim_nums.reduction_axis,))
+  # pyrefly: ignore[not-iterable]
   reduction_axes = tuple(ax % x.ndim for ax in dim_nums.reduction_axis)
 
   if isinstance(dim_nums.output_axis, int):
     dim_nums = dim_nums._replace(output_axis=(dim_nums.output_axis,))
+  # pyrefly: ignore[not-iterable]
   output_axes = tuple(ax % x.ndim for ax in dim_nums.output_axis)
   return reduction_axes, output_axes
 
@@ -483,7 +485,7 @@ def orthogonalize_via_newton_schulz(
     if ns_coeffs_.ndim == 1:
       x = jax.lax.fori_loop(
           0, ns_steps, lambda i, x: _ns_iterator(i, x, ns_coeffs_), x,
-          unroll=True)  # Unroll to ensure efficient composition with jax.vmap.
+          unroll=False)
     else:
       def _scan_body(carry, coeffs_step):
         i, x = carry
@@ -497,6 +499,7 @@ def orthogonalize_via_newton_schulz(
       x = x.T
     return x
 
+  # pyrefly: ignore[bad-argument-type]
   reshape_fn, inverse_fn = _compute_muon_reshape(x, dimension_numbers)
   return inverse_fn(jax.vmap(_orthogonalize)(reshape_fn(x)))
 
@@ -540,8 +543,9 @@ def scale_by_muon(
 
   Args:
     ns_coeffs: Coefficients for the Newton-schulz method.
-    ns_steps: Number of Newton-schulz iterations.
-      Ignored if `ns_coeffs` is a tuple of tuples.
+    ns_steps: Number of Newton-schulz iterations. If `ns_coeffs` has shape
+      (n, 3), its first `ns_steps` rows are used and `n >= ns_steps` is
+      required.
     beta: Decay rate for the exponentially weighted average of grads.
     eps: Term added to denominators to improve numerical stability.
     mu_dtype: Data type of the momentum accumulator.
@@ -599,8 +603,10 @@ def scale_by_muon(
           f'ns_coeffs must have shape (3,) or (n, 3), got {ns_coeffs_.shape}'
       )
     if ns_coeffs_.ndim == 2:
+      # pyrefly: ignore[unsupported-operation]
       if ns_coeffs_.shape[0] < ns_steps:
         raise ValueError(f'Not enough coeffs to perform {ns_steps} steps')
+      # pyrefly: ignore[unsupported-operation]
       ns_coeffs_ = ns_coeffs_[:ns_steps]
 
     return MuonState(
@@ -708,8 +714,9 @@ def muon(
       the default cushion; for custom ``l``, ``cushion``, or
       ``num_iters``, call :func:`polar_express_coeffs` directly and pass
       the result as ``ns_coeffs``.
-    ns_steps: Number of Newton-schulz iterations.
-      Ignored if `ns_coeffs` is a tuple of tuples.
+    ns_steps: Number of Newton-schulz iterations. If `ns_coeffs` has shape
+      (n, 3), its first `ns_steps` rows are used and `n >= ns_steps` is
+      required.
     beta: Decay rate for the exponentially weighted average of grads.
     eps: Term added to the denominator to improve numerical stability.
     weight_decay: Strength of the weight decay regularization. Note that this
@@ -744,7 +751,7 @@ def muon(
     adam_b2: Exponential decay rate for Adam's second moment estimates.
     adam_eps_root: Epsilon to stabilize division in Adam, square root version.
     adam_weight_decay: Weight decay factor for Adam.
-    adam_learning_rate: Auxilary learning rate for the Adam optimizer.
+    adam_learning_rate: Auxiliary learning rate for the Adam optimizer.
       If `None`, the learning rate for Adam defaults to the same as Muon.
     muon_weight_dimension_numbers: An optional tree of `MuonDimensionNumbers`s,
       specifying how to reshape the parameters for orthogonalization otherwise
@@ -793,6 +800,7 @@ def muon(
 
   if isinstance(ns_coeffs, str):
     if ns_coeffs == 'polar_express':
+      # pyrefly: ignore[bad-argument-type]
       ns_coeffs_ = polar_express_coeffs(num_iters=ns_steps)
     elif ns_coeffs in _NS_COEFFS_PRESET_DICT:
       ns_coeffs_ = _NS_COEFFS_PRESET_DICT[ns_coeffs]
@@ -840,7 +848,7 @@ def muon(
       transforms={
           'muon': combine.chain(
               scale_by_muon(
-                  ns_coeffs=ns_coeffs_,
+                  ns_coeffs=ns_coeffs_,  # pyrefly: ignore[bad-argument-type]
                   ns_steps=ns_steps,
                   beta=beta,
                   eps=eps,
@@ -854,6 +862,7 @@ def muon(
                   weight_dimension_numbers=muon_weight_dim_nums_fn,
                   consistent_rms=consistent_rms,
               ),
+              # pyrefly: ignore[bad-argument-type]
               transform.add_decayed_weights(weight_decay, weight_decay_mask),
               transform.scale_by_learning_rate(learning_rate),
           ),
@@ -863,6 +872,7 @@ def muon(
               b2=adam_b2,
               eps=eps,
               eps_root=adam_eps_root,
+              # pyrefly: ignore[bad-argument-type]
               weight_decay=adam_weight_decay,
               mu_dtype=mu_dtype,
               nesterov=nesterov,

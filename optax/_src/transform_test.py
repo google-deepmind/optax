@@ -16,6 +16,8 @@
 
 """Tests of gradient transformations."""
 
+import functools
+
 from absl.testing import absltest
 from absl.testing import parameterized
 import jax
@@ -180,11 +182,8 @@ class TransformTest(parameterized.TestCase):
       opt = transform.scale_by_lion(
           b1=b1, b2=0.9, mode=mode, smooth_beta=smooth_beta
       )
-      state: transform.ScaleByLionState = opt.init(
-          updates
-      )  # pytype: disable=annotation-type-mismatch
+      state: transform.ScaleByLionState = opt.init(updates)
       out_updates, _ = opt.update(updates, state)
-
       x = (1.0 - b1) * updates + b1 * state.mu
 
       if mode == 'hard':
@@ -198,9 +197,7 @@ class TransformTest(parameterized.TestCase):
 
   def test_lion_invalid_mode_raises(self):
     updates = jnp.array([0.1, -0.2])
-    opt = transform.scale_by_lion(
-        mode='invalid_mode'
-    )  # pytype: disable=wrong-arg-types
+    opt = transform.scale_by_lion(mode='invalid_mode')
     state = opt.init(updates)
     with self.assertRaises(ValueError):
       opt.update(updates, state)
@@ -248,6 +245,110 @@ class TransformTest(parameterized.TestCase):
       adam_params = update.apply_updates(adam_params, adam_updates)
 
     test_utils.assert_trees_all_close(adam_params, rms_params)
+
+  @parameterized.product(
+      dtype_and_scale=((jnp.float16, 1e-4), (jnp.float32, 1e-35)),
+      use_jit=(False, True),
+  )
+  def test_rprop_invariant_to_loss_scaling(self, dtype_and_scale, use_jit):
+    dtype, loss_scale = dtype_and_scale
+    params = jnp.array([0.01, 0.02], dtype=dtype)
+    scaled_params = params
+    solver = alias.rprop(learning_rate=2e-4)
+    state = solver.init(params)
+    scaled_state = solver.init(scaled_params)
+    step = jax.jit(solver.update) if use_jit else solver.update
+    grad_fn = jax.grad(jnp.vdot)
+    for sign in (1.0, 1.0, -1.0, -1.0, 0.0, -1.0, -1.0):
+      slope = jnp.array([sign, -sign], dtype=dtype)
+      grads = grad_fn(params, slope)
+      scaled_grads = grad_fn(scaled_params, slope * loss_scale)
+      # Only the product of the normal inputs with a step can underflow.
+      self.assertTrue(
+          jnp.all(
+              (scaled_grads == 0)
+              | (jnp.abs(scaled_grads) >= jnp.finfo(dtype).tiny)
+          )
+      )
+      updates, state = step(grads, state, params)
+      scaled_updates, scaled_state = step(
+          scaled_grads, scaled_state, scaled_params
+      )
+      test_utils.assert_trees_all_equal(scaled_updates, updates)
+      test_utils.assert_trees_all_equal(scaled_state, state)
+      params = update.apply_updates(params, updates)
+      scaled_params = update.apply_updates(scaled_params, scaled_updates)
+      test_utils.assert_trees_all_equal(scaled_params, params)
+
+  def test_scale_by_yogi_zero_grads_give_zero_updates(self):
+    opt = transform.scale_by_yogi(initial_accumulator_value=1e-6)
+    params = jnp.ones(3)
+    state = opt.init(params)
+    test_utils.assert_trees_all_equal(state.mu, jnp.zeros(3))
+    test_utils.assert_trees_all_equal(state.nu, jnp.full(3, 1e-6))
+    for _ in range(3):
+      updates, state = opt.update(jnp.zeros(3), state)
+      test_utils.assert_trees_all_equal(updates, jnp.zeros(3))
+
+  @parameterized.named_parameters(
+      ('rss', transform.scale_by_rss),
+      ('rms', transform.scale_by_rms),
+      ('stddev', transform.scale_by_stddev),
+      ('adam', transform.scale_by_adam),
+      ('amsgrad', transform.scale_by_amsgrad),
+      ('adamax', transform.scale_by_adamax),
+      ('adadelta', transform.scale_by_adadelta),
+      ('adan', transform.scale_by_adan),
+      ('belief', transform.scale_by_belief),
+      ('yogi', transform.scale_by_yogi),
+      ('radam', transform.scale_by_radam),
+      ('sm3', transform.scale_by_sm3),
+      ('novograd', transform.scale_by_novograd),
+  )
+  def test_eps_underflow_raises(self, scaler_constr):
+    params = jnp.ones(4, dtype=jnp.float16)
+    scaler = scaler_constr(eps=1e-8)
+    state = scaler.init(params)
+    with self.assertRaisesRegex(ValueError, 'eps=1e-08 is smaller'):
+      jax.jit(scaler.update)(params, state, params)
+
+  @parameterized.named_parameters(
+      ('adam', transform.scale_by_adam),
+      ('amsgrad', transform.scale_by_amsgrad),
+      ('adan', transform.scale_by_adan),
+      ('belief', transform.scale_by_belief),
+      ('yogi', transform.scale_by_yogi),
+      ('radam', transform.scale_by_radam),
+      ('novograd', transform.scale_by_novograd),
+  )
+  def test_eps_root_underflow_raises(self, scaler_constr):
+    params = jnp.ones(4, dtype=jnp.float16)
+    scaler = scaler_constr(eps=1e-3, eps_root=1e-8)
+    state = scaler.init(params)
+    with self.assertRaisesRegex(ValueError, 'eps_root=1e-08 is smaller'):
+      jax.jit(scaler.update)(params, state, params)
+
+  @parameterized.named_parameters(
+      ('rss', transform.scale_by_rss),
+      ('rms', transform.scale_by_rms),
+      ('stddev', transform.scale_by_stddev),
+      ('adam', transform.scale_by_adam),
+      ('amsgrad', transform.scale_by_amsgrad),
+      ('adamax', transform.scale_by_adamax),
+      ('adadelta', transform.scale_by_adadelta),
+      ('adan', transform.scale_by_adan),
+      ('belief', functools.partial(transform.scale_by_belief, eps_root=0.0)),
+      ('yogi', transform.scale_by_yogi),
+      ('radam', transform.scale_by_radam),
+      ('sm3', transform.scale_by_sm3),
+      ('novograd', transform.scale_by_novograd),
+  )
+  def test_float16_normal_eps_zero_gradient(self, scaler_constr):
+    zeros = jnp.zeros(4, dtype=jnp.float16)
+    scaler = scaler_constr(eps=1e-4)
+    updates, _ = jax.jit(scaler.update)(zeros, scaler.init(zeros), zeros)
+    self.assertEqual(updates.dtype, jnp.float16)
+    test_utils.assert_tree_all_finite(updates)
 
 
 if __name__ == '__main__':

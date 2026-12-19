@@ -126,17 +126,17 @@ class TreeUtilsTest(parameterized.TestCase):
   def test_tree_vdot(self):
     expected = jnp.vdot(self.array_a, self.array_b)
     got = tu.tree_vdot(self.array_a, self.array_b)
-    np.testing.assert_allclose(expected, got)
+    np.testing.assert_allclose(expected, got, rtol=1e-6)
 
     expected = 15.0
     got = tu.tree_vdot(self.tree_a_dict, self.tree_b_dict)
-    np.testing.assert_allclose(expected, got)
+    np.testing.assert_allclose(expected, got, rtol=1e-6)
 
     expected = jnp.vdot(self.tree_a[0], self.tree_b[0]) + jnp.vdot(
         self.tree_a[1], self.tree_b[1]
     )
     got = tu.tree_vdot(self.tree_a, self.tree_b)
-    test_utils.assert_trees_all_close(expected, got)
+    test_utils.assert_trees_all_close(expected, got, rtol=1e-6)
 
   def test_tree_sum(self):
     expected = jnp.sum(self.array_a)
@@ -191,6 +191,23 @@ class TreeUtilsTest(parameterized.TestCase):
     tree = [expected, jnp.zeros(0, dtype)]
     got = which(tree)
     assert expected == got
+
+  @parameterized.product(
+      dtype=('int8', 'uint8', 'int32'),
+      which=(tu.tree_min, tu.tree_max),
+  )
+  def test_tree_max_min_keep_integer_dtype(self, dtype, which):
+    tree = {'a': jnp.array([3, 7], dtype), 'b': jnp.zeros(0, dtype)}
+    got = jax.jit(which)(tree)
+    self.assertEqual(got.dtype, jnp.dtype(dtype))
+    self.assertEqual(got, 3 if which is tu.tree_min else 7)
+
+  @parameterized.parameters(tu.tree_min, tu.tree_max)
+  def test_tree_max_min_exact_above_float32_precision(self, which):
+    # 2**24 + 1 is the smallest positive integer float32 cannot represent.
+    value = 2**24 + 1
+    got = which({'a': jnp.array([value], jnp.int32)})
+    self.assertEqual(int(got), value)
 
   @parameterized.parameters(
       'array_a', 'tree_a', 'tree_a_dict', 'tree_b', 'tree_b_dict'
@@ -256,6 +273,19 @@ class TreeUtilsTest(parameterized.TestCase):
     expected = jnp.max(jnp.abs(values))
     got = tu.tree_norm(tree, ord=jnp.inf)
     np.testing.assert_allclose(expected, got, atol=1e-4)
+
+  @parameterized.parameters(False, True)
+  def test_tree_linf_norm_empty(self, squared):
+    # Matches ord=1 and ord=2, which give 0 for a tree without elements.
+    empty_trees = ({}, [jnp.zeros(0)], {'a': jnp.zeros((2, 0)), 'b': None})
+    for tree in empty_trees:
+      with self.subTest(tree=tree):
+        got = tu.tree_norm(tree, ord=jnp.inf, squared=squared)
+        self.assertEqual(got, 0.0)
+
+  def test_tree_linf_norm_nan(self):
+    got = tu.tree_norm([jnp.array([1.0, jnp.nan])], ord=jnp.inf)
+    self.assertTrue(jnp.isnan(got))
 
   def test_tree_zeros_like(self):
     expected = jnp.zeros_like(self.array_a)

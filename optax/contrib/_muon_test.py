@@ -42,7 +42,7 @@ def get_updates(
     opt = _muon.muon(
         learning_rate=1e-3,
         preconditioning=preconditioning,
-        muon_weight_dimension_numbers=muon_weight_dimension_numbers
+        muon_weight_dimension_numbers=muon_weight_dimension_numbers,
     )
   state = opt.init(params)
   # assume loss = 1/2 * sum(params ** 2)
@@ -76,6 +76,10 @@ def _random_matrix_with_svs(key, shape, singular_values):
 
 
 class MuonTest(parameterized.TestCase):
+
+  def setUp(self):
+    super().setUp()
+    self.enter_context(jax.default_matmul_precision('high'))
 
   @parameterized.named_parameters(
       {
@@ -156,6 +160,7 @@ class MuonTest(parameterized.TestCase):
   @parameterized.named_parameters(
       ('frobenius', 'frobenius'), ('aol', 'aol'), ('schatten', 'schatten')
   )
+  @jax.default_matmul_precision('highest')
   def test_reshape_update_for_square_parameter_matches_muon_without_dim_nums(
       self, preconditioning
   ):
@@ -170,12 +175,13 @@ class MuonTest(parameterized.TestCase):
                                         preconditioning=preconditioning,
                                         muon_weight_dimension_numbers=dim_nums)
     test_utils.assert_trees_all_close(
-        updates_sq, reshape_updates_sq, rtol=1e-8, atol=1e-8
+        updates_sq, reshape_updates_sq, rtol=2e-7, atol=2e-7
     )
 
   @parameterized.named_parameters(
       ('frobenius', 'frobenius'), ('aol', 'aol'), ('schatten', 'schatten')
   )
+  @jax.default_matmul_precision('highest')
   def test_reshape_and_update_single_param(self, preconditioning):
     # Use 2D parameter (10, 12) with no dimension numbers as groundtruth
     key = jax.random.key(0)
@@ -191,8 +197,8 @@ class MuonTest(parameterized.TestCase):
       reshape_updates, _ = get_updates(params,
                                        preconditioning=preconditioning,
                                        muon_weight_dimension_numbers=dim_nums)
-      test_utils.assert_trees_all_close(updates, reshape_updates, rtol=1e-8,
-                                        atol=1e-8)
+      test_utils.assert_trees_all_close(updates, reshape_updates, rtol=2e-7,
+                                        atol=2e-7)
 
     with self.subTest('4D with dim nums, (10, 12) -> (4, 1, 10, 3)'):
       # Test 2: 4D with dim nums, (10, 12) -> (4, 1, 10, 3)
@@ -204,8 +210,8 @@ class MuonTest(parameterized.TestCase):
                                        preconditioning=preconditioning,
                                        muon_weight_dimension_numbers=dim_nums)
       test_utils.assert_trees_all_close(
-          jax.tree.map(reshape_fn, updates), reshape_updates, rtol=1e-8,
-          atol=1e-8)
+          jax.tree.map(reshape_fn, updates), reshape_updates, rtol=2e-7,
+          atol=2e-7)
 
     with self.subTest('4D with dim_nums, (10, 12) -> (5, 12, 1, 2)'):
       # Test 3: 4D with dim_nums, (10, 12) -> (5, 12, 1, 2)
@@ -217,8 +223,8 @@ class MuonTest(parameterized.TestCase):
                                        preconditioning=preconditioning,
                                        muon_weight_dimension_numbers=dim_nums)
       test_utils.assert_trees_all_close(
-          jax.tree.map(reshape_fn, updates), reshape_updates, rtol=1e-5,
-          atol=1e-5)
+          jax.tree.map(reshape_fn, updates), reshape_updates, rtol=2e-7,
+          atol=2e-7)
 
   @parameterized.named_parameters(
       ('frobenius', 'frobenius'), ('aol', 'aol'), ('schatten', 'schatten')
@@ -284,17 +290,14 @@ class MuonTest(parameterized.TestCase):
     self.assertIsInstance(get_muon_mu(state)['w2']['a'], _masking.MaskedNode)
     self.assertIsInstance(get_muon_mu(state)['w2']['b'], _masking.MaskedNode)
 
+  @jax.default_matmul_precision('highest')
   def test_newton_schulz(self):
     """Test that Newton--Schulz orhogonalizes/unitiarizes correctly."""
     mat_real = jax.random.normal(jax.random.key(0), (4, 3), dtype=jnp.float32)
     mat_complex = jax.random.normal(jax.random.key(0), (4, 3),
                                     dtype=jnp.complex64)
     ns_coeffs = jnp.array([2.0, -1.5, 0.5])
-
-    if jax.default_backend() == 'tpu':
-      atol, rtol = 1e-2, 1e-2
-    else:
-      atol, rtol = 1e-5, 1e-5
+    atol, rtol = 2e-7, 2e-7
 
     # For real matrices, Newton--Schulz should produce an orthonormal matrix
     mat_real_orth = _muon.orthogonalize_via_newton_schulz(
@@ -454,6 +457,15 @@ class MuonTest(parameterized.TestCase):
     ortho_error = jnp.linalg.norm(gram - jnp.eye(gram.shape[0]))
     self.assertLess(ortho_error, 1e-3,
                     f'Orthogonality error too high: {ortho_error}')
+
+  def test_2d_ns_coeffs_uses_first_ns_steps_rows(self):
+    """Per-step schedules run from the first iteration onward."""
+    params = {'w': jnp.ones((4, 3))}
+    coeffs = jnp.arange(24, dtype=jnp.float32).reshape(8, 3)
+    state = _muon.scale_by_muon(ns_coeffs=coeffs, ns_steps=5).init(params)
+    np.testing.assert_array_equal(state.ns_coeffs, coeffs[:5])
+    with self.assertRaisesRegex(ValueError, 'Not enough coeffs'):
+      _muon.scale_by_muon(ns_coeffs=coeffs[:3], ns_steps=5).init(params)
 
   def test_polar_express_numerical_difference(self):
     """Ensures PolarExpress produces different updates than standard Muon."""

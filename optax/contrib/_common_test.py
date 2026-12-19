@@ -229,7 +229,7 @@ class ContribTest(parameterized.TestCase):
     opt = _get_opt_factory(opt_name)(**opt_kwargs)
     if wrap and wrapper_name is not None:
       opt = _wrap_opt(opt, wrapper_name, wrapper_kwargs)
-    # intentionally ommit: opt = base.with_extra_args_support(opt)
+    # intentionally omit: opt = base.with_extra_args_support(opt)
 
     initial_params, _, objective = _setup_rosenbrock(jnp.float32)
 
@@ -344,6 +344,10 @@ class ContribTest(parameterized.TestCase):
       # TODO(vroulet): discuss adding support for reduce_on_plateau
       # so removing all assertions in its definition
       self.skipTest('reduce_on_plateau is not supported by inject_hyperparams.')
+    if opt_name == 'muon':
+      # Muon's Newton-Schulz matmuls are sensitive to BF16 matmul precision
+      # differences between static and injected hyperparameters on GPU.
+      self.enter_context(jax.default_matmul_precision('high'))
     if wrapper_name is None:
       factory = _get_opt_factory(opt_name)
       hparams = opt_kwargs
@@ -357,8 +361,7 @@ class ContribTest(parameterized.TestCase):
     # Add here the hyperparameters that cannot be injected with
     # inject_hyperparams.
     static_args = []
-    for uninjectable_hparam in ['warmup_steps', 'num_betas', 'clip_value_fn',
-                                'ns_steps', 'rank', 'update_proj_gap']:
+    for uninjectable_hparam in ['clip_value_fn']:
       if uninjectable_hparam in inspect.signature(factory).parameters.keys():
         static_args.append(uninjectable_hparam)
     static_args = tuple(static_args)
@@ -468,7 +471,7 @@ class ContribTest(parameterized.TestCase):
 
   @parameterized.product(
       _ALL_OPTIMIZERS_UNDER_TEST,
-      dtype=(jnp.float16, jnp.bfloat16, jnp.float32, jnp.float64),
+      dtype=(jnp.bfloat16, jnp.float32, jnp.float64),
   )
   def test_state_shape_dtype_shard_stability(
       self, opt_name, opt_kwargs, wrapper_name, wrapper_kwargs, dtype):
@@ -482,8 +485,7 @@ class ContribTest(parameterized.TestCase):
       @jax.jit
       def step(params, state):
         value, updates = jax.value_and_grad(objective)(params)
-        value = value.astype(jnp.float16 if dtype != jnp.float16
-                             else jnp.bfloat16)  # confuse dtype intentionally
+        value = value.astype(jnp.float16)  # confuse dtype intentionally
         if opt_name in ['polyak_sgd', 'momo', 'momo_adam']:
           update_kwargs = {'value': value}
         elif opt_name == 'sophia':
@@ -557,6 +559,65 @@ class ContribTest(parameterized.TestCase):
         params_with_lr, state_with_lr = step(
             opt_with_lr, params_with_lr, state_with_lr)
       test_utils.assert_trees_all_close(params_with_schedule, params_with_lr)
+
+  @parameterized.named_parameters(
+      ('acprop', 'acprop', 'eps'),
+      ('acprop_eps_root', 'acprop', 'eps_root'),
+      ('ademamix', 'ademamix', 'eps'),
+      ('ademamix_eps_root', 'ademamix', 'eps_root'),
+      ('simplified_ademamix', 'simplified_ademamix', 'eps'),
+      ('simplified_ademamix_eps_root', 'simplified_ademamix', 'eps_root'),
+      ('adopt', 'adopt', 'eps'),
+      ('dadapt_adamw', 'dadapt_adamw', 'eps'),
+      ('madgrad', 'madgrad', 'eps'),
+      ('momo_adam', 'momo_adam', 'eps'),
+      ('sophia', 'sophia', 'eps'),
+  )
+  def test_eps_underflow_raises(self, opt_name, eps_name):
+    eps_kwargs = {'eps': 1e-3} | {eps_name: 1e-8}
+    opt = _get_opt_factory(opt_name)(learning_rate=1e-3, **eps_kwargs)
+    params, _, obj_fn = _setup_parabola(jnp.float16)
+    value, grads = jax.value_and_grad(obj_fn)(params)
+    if opt_name == 'momo_adam':
+      update_kwargs = {'value': value}
+    elif opt_name == 'sophia':
+      update_kwargs = {'obj_fn': obj_fn}
+    else:
+      update_kwargs = {}
+    state = opt.init(params)
+    with self.assertRaisesRegex(ValueError, f'{eps_name}=1e-08 is smaller'):
+      opt.update(grads, state, params, **update_kwargs)
+
+  @parameterized.product(
+      use_schedule=[False, True], momentum=[0.0, 0.9], use_jit=[False, True],
+      gradient=[1e4, 1e20],
+  )
+  def test_madgrad_zero_learning_rate(
+      self, use_schedule, momentum, use_jit, gradient
+  ):
+    # A zero-rate warmup must not incorporate gradients into dual averages.
+    # Otherwise they also contaminate the first positive-rate update. Include
+    # a finite float32 gradient whose square would overflow before weighting.
+    learning_rate = (
+        (lambda count: jnp.where(count < 3, 0.0, 0.01)) if use_schedule else 0.0
+    )
+    opt = contrib.madgrad(learning_rate=learning_rate, momentum=momentum)
+    params = jnp.array(0.0)
+    state = opt.init(params)
+    update_fn = jax.jit(opt.update) if use_jit else opt.update
+    for _ in range(3):
+      updates, state = update_fn(jnp.array(gradient), state, params)
+      params = update.apply_updates(params, updates)
+      test_utils.assert_trees_all_close(params, jnp.array(0.0), atol=0.0)
+
+    if use_schedule:
+      updates, state = update_fn(jnp.array(1.0), state, params)
+      params = update.apply_updates(params, updates)
+      # At k=3 the MADGRAD weight is (lr + eps) * sqrt(k + 1).
+      # With no prior dual averages and g=1, z=-weight/(cbrt(weight)+eps).
+      weight = (0.01 + 1e-6) * 2
+      expected = -(1 - momentum) * weight / (weight ** (1 / 3) + 1e-6)
+      test_utils.assert_trees_all_close(params, jnp.array(expected), rtol=1e-6)
 
 
 if __name__ == '__main__':

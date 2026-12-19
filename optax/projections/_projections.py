@@ -94,6 +94,7 @@ def projection_hypercube(tree: Any, scale: Any = 1) -> Any:
 def _projection_unit_simplex(values: jax.typing.ArrayLike) -> jax.Array:
   """Projection onto the unit simplex."""
   s = 1
+  # pyrefly: ignore [missing-attribute]
   n_features = values.shape[0]
   u = jnp.sort(values)[::-1]
   cumsum_u = jnp.cumsum(u)
@@ -131,7 +132,8 @@ def projection_simplex(tree: Any, scale: jax.typing.ArrayLike = 1) -> Any:
 
   Args:
     tree: tree to project.
-    scale: value the projected tree should sum to (default: 1).
+    scale: nonnegative value the projected tree should sum to (default: 1).
+      A zero scale projects every input to a tree of zeros.
 
   Returns:
     projected tree, a tree with the same structure as ``tree``.
@@ -152,8 +154,12 @@ def projection_simplex(tree: Any, scale: jax.typing.ArrayLike = 1) -> Any:
   .. versionadded:: 0.2.3
   """
   values, unravel_fn = flatten_util.ravel_pytree(tree)
-  new_values = scale * _projection_unit_simplex(values / scale)
-  return unravel_fn(new_values)
+  # Keep the unit-simplex projection finite at zero scale, including its JVP.
+  zero_scale = jnp.asarray(scale) == 0
+  safe_scale = jnp.where(zero_scale, 1, scale)
+  safe_values = jnp.where(zero_scale, jnp.zeros_like(values), values)
+  new_values = scale * _projection_unit_simplex(safe_values / safe_scale)
+  return unravel_fn(jnp.asarray(new_values))
 
 
 def projection_l1_sphere(tree: Any, scale: jax.typing.ArrayLike = 1) -> Any:
@@ -287,6 +293,7 @@ def projection_linf_ball(tree: Any, scale: jax.typing.ArrayLike = 1) -> Any:
   Returns:
     projected tree, with the same structure as ``tree``.
   """
+  # pyrefly: ignore[unsupported-operation]
   lower = optax.tree.full_like(tree, -scale)
   upper = optax.tree.full_like(tree, scale)
   return projection_box(tree, lower=lower, upper=upper)
@@ -333,6 +340,7 @@ def projection_hyperplane(x: Any, a: Any, b: jax.typing.ArrayLike) -> Any:
   Returns:
     tree with the same structure as ``x``.
   """
+  # pyrefly: ignore[unsupported-operation]
   scalar = (b - optax.tree.vdot(x, a)) / optax.tree.vdot(a, a)
   return optax.tree.add_scale(x, scalar, a)
 
@@ -357,6 +365,7 @@ def projection_halfspace(x: Any, a: Any, b: jax.typing.ArrayLike) -> Any:
   Returns:
     tree with the same structure as ``x``.
   """
+  # pyrefly: ignore[unsupported-operation]
   scalar = (b - optax.tree.vdot(x, a)) / optax.tree.vdot(a, a)
   scalar = jnp.clip(scalar, max=0)
   return optax.tree.add_scale(x, scalar, a)
