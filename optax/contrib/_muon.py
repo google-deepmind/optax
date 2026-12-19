@@ -140,8 +140,8 @@ def polar_express_coeffs(
       computing each iteration's optimal polynomial. When
       ``cushion * u > l``, a rescaler is applied to maintain the correct
       mapping. Helps with numerical stability of the Remez linear system
-      in early iterations. Defaults to ``0.024`` (from the reference
-      implementation).
+      in early iterations. The default reproduces the coefficients
+      published in Amsel et al., 2025.
 
   Returns:
     A list of ``num_iters`` tuples ``(a, b, c)``, where each tuple contains
@@ -805,7 +805,6 @@ def muon(
       ns_coeffs_ = _NS_COEFFS_PRESET_DICT[ns_coeffs]
     else:
       raise ValueError(f'Unknown ns_coeff preset string: {ns_coeffs}')
-
   else:
     ns_coeffs_ = ns_coeffs
 

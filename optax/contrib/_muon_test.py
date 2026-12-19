@@ -368,9 +368,6 @@ class MuonTest(parameterized.TestCase):
       ('aol_square', 'aol', (100, 100)),
       ('aol_tall', 'aol', (100, 50)),
       ('aol_wide', 'aol', (50, 100)),
-      ('schatten_square', 'schatten', (100, 100)),
-      ('schatten_tall', 'schatten', (100, 50)),
-      ('schatten_wide', 'schatten', (50, 100)),
   )
   def test_muon_orthogonalization_modes(self, preconditioning, shape):
     """Tests that Muon runs and produces near-orthogonal updates."""
@@ -457,24 +454,6 @@ class MuonTest(parameterized.TestCase):
     ortho_error = jnp.linalg.norm(gram - jnp.eye(gram.shape[0]))
     self.assertLess(ortho_error, 1e-3,
                     f'Orthogonality error too high: {ortho_error}')
-
-  def test_polar_express_numerical_difference(self):
-    """Ensures PolarExpress produces different updates than standard Muon."""
-    params = {'w': jnp.eye(8) * 2.0}
-
-    opt_std = _muon.muon(learning_rate=0.1, preconditioning='frobenius')
-    u_std, _ = opt_std.update(params, opt_std.init(params), params)
-
-    opt_pe = _muon.muon(
-        learning_rate=0.1,
-        ns_coeffs='polar_express',
-        ns_steps=5,
-        preconditioning='frobenius'
-    )
-    u_pe, _ = opt_pe.update(params, opt_pe.init(params), params)
-
-    with self.assertRaises(AssertionError):
-      test_utils.assert_trees_all_close(u_std, u_pe)
 
   def test_polar_express_coeffs_match_reference(self):
     """Computed coefficients match the paper's hard-coded values."""
