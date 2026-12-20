@@ -338,10 +338,12 @@ def scale_by_galore(
       effective_rank = min(rank, m_dim, n_dim)
       use_left = m_dim >= n_dim
 
+      # Promote low-precision gradients without rounding float64 inputs.
+      svd_dtype = jnp.float64 if original_dtype == jnp.float64 else jnp.float32
       if use_left:
         def compute_left_projector():
-          grad_f32 = grad_2d.astype(jnp.float32)
-          u, _, _ = jnp.linalg.svd(grad_f32, full_matrices=False)
+          svd_input = grad_2d.astype(svd_dtype)
+          u, _, _ = jnp.linalg.svd(svd_input, full_matrices=False)
           return u[:, :effective_rank].astype(original_dtype)
 
         new_projector = jax.lax.cond(
@@ -352,8 +354,8 @@ def scale_by_galore(
         low_rank_grad = new_projector.T @ grad_2d
       else:
         def compute_right_projector():
-          grad_f32 = grad_2d.astype(jnp.float32)
-          _, _, vh = jnp.linalg.svd(grad_f32, full_matrices=False)
+          svd_input = grad_2d.astype(svd_dtype)
+          _, _, vh = jnp.linalg.svd(svd_input, full_matrices=False)
           return vh[:effective_rank, :].T.astype(original_dtype)
 
         new_projector = jax.lax.cond(

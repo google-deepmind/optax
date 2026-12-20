@@ -81,6 +81,21 @@ class GaLoreTest(parameterized.TestCase):
       self.assertEqual(mu.shape, (m_dim, r_eff))
       self.assertEqual(nu.shape, (m_dim, r_eff))
 
+  @parameterized.parameters(False, True)
+  def test_rank_one_projection_preserves_float64_gradient(self, transpose):
+    self.addCleanup(
+        jax.config.update, 'jax_enable_x64', jax.config.jax_enable_x64
+    )
+    jax.config.update('jax_enable_x64', True)
+    grad = jnp.array([[1., 2.], [2., 4.], [3., 6.]], dtype=jnp.float64)
+    if transpose:
+      grad = grad.T
+    tx = _galore.scale_by_galore(rank=1, base_optimizer=transform.scale(1.0))
+    updates, _ = jax.jit(tx.update)(grad, tx.init(jnp.zeros_like(grad)))
+
+    # A rank-one gradient lies entirely in the retained subspace.
+    self.assertTrue(jnp.allclose(updates, grad, rtol=1e-12, atol=0.0))
+
   def test_rank_is_clipped_to_min_dimension(self):
     params = jnp.zeros((10, 3), dtype=jnp.float32)
     opt = _galore.galore(learning_rate=0.1, rank=999, update_proj_gap=10)
