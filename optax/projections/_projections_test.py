@@ -138,6 +138,13 @@ class ProjectionsTest(parameterized.TestCase):
         actual.dtype, proj.projection_simplex(x, positive_scale).dtype
     )
 
+  @parameterized.parameters(jnp.float16, jnp.bfloat16, jnp.float32)
+  def test_projection_preserves_input_dtype(self, dtype):
+    x = jnp.array([0.3, 0.4, 0.5], dtype=dtype)
+    self.assertEqual(proj.projection_l1_ball(x, 1.0).dtype, dtype)
+    self.assertEqual(proj.projection_l1_sphere(x, 1.0).dtype, dtype)
+    self.assertEqual(proj.projection_simplex(x, 1.0).dtype, dtype)
+
   @parameterized.product(jit=[False, True], large=[False, True])
   def test_projection_simplex_zero_scale_derivatives(self, jit, large):
     value = jnp.finfo(jnp.float32).max if large else 2.0

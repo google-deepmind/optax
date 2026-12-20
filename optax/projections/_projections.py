@@ -93,7 +93,10 @@ def projection_hypercube(tree: Any, scale: Any = 1) -> Any:
 @jax.custom_jvp
 def _projection_unit_simplex(values: jax.typing.ArrayLike) -> jax.Array:
   """Projection onto the unit simplex."""
-  s = 1
+  # Keep the scale in the dtype of the input, so the result does not get
+  # promoted to the default float dtype of the platform.
+  # pyrefly: ignore [missing-attribute]
+  s = jnp.asarray(1, dtype=values.dtype)
   # pyrefly: ignore [missing-attribute]
   n_features = values.shape[0]
   u = jnp.sort(values)[::-1]
