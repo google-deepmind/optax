@@ -26,7 +26,16 @@ def flatten(
   """Flattens parameters and gradients for init and update of inner transform.
 
   This can reduce the overhead of performing many calculations on lots of small
-  variables, at the cost of slightly increased memory usage.
+  variables. Concatenating the leaves of a tree into one vector promotes
+  mixed dtypes to a common dtype. For example, if the parameters include both
+  ``bfloat16`` and ``float32`` arrays, Adam with its default settings allocates
+  ``float32`` moments for the entire vector. Restoring the tree structure
+  preserves the dtype of the inner transform's output.
+
+  If the transform can operate independently on each dtype, use
+  :func:`optax.partition` to group parameters by dtype and apply
+  :func:`optax.transforms.flatten` within each group. This changes the behaviour
+  of transforms that use statistics across groups, such as global norm clipping.
 
   Args:
     inner: Inner transformation to flatten inputs for.
