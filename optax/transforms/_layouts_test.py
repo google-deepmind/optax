@@ -59,6 +59,18 @@ class LayoutsTest(parameterized.TestCase):
         sgd_params_no_flatten, sgd_params_flatten, atol=1e-7, rtol=1e-7
     )
 
+  @parameterized.parameters(False, True)
+  def test_flatten_python_scalar(self, use_jit):
+    params = {'w': jnp.array([1.0, 2.0]), 'b': 3.0}
+    grads = {'w': jnp.array([2.0, -1.0]), 'b': 0.5}
+    inner = alias.sgd(0.1)
+    tx = _layouts.flatten(inner)
+    update_fn = jax.jit(tx.update) if use_jit else tx.update
+    updates, _ = update_fn(grads, tx.init(params))
+    expected, _ = inner.update(grads, inner.init(params))
+    self.assertEqual(updates['b'].shape, ())
+    test_utils.assert_trees_all_close(updates, expected)
+
   @parameterized.product(
       params=({}, [], (None, {}), {'w': _masking.MaskedNode()}),
       use_jit=(False, True),
