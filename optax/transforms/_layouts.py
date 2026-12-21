@@ -33,9 +33,9 @@ def flatten(
   preserves the dtype of the inner transform's output.
 
   If the transform can operate independently on each dtype, use
-  :func:`optax.partition` to group parameters by dtype and apply
-  :func:`optax.transforms.flatten` within each group. This changes the behaviour
-  of transforms that use statistics across groups, such as global norm clipping.
+  :func:`optax.partition` to group parameters by dtype and flatten each group
+  separately. This changes the behaviour of transforms that use statistics
+  across groups, such as global norm clipping.
 
   Args:
     inner: Inner transformation to flatten inputs for.
