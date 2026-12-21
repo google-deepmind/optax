@@ -84,9 +84,9 @@ class GaLoreTest(parameterized.TestCase):
   @parameterized.parameters(False, True)
   def test_rank_one_projection_preserves_float64_gradient(self, transpose):
     self.addCleanup(
-        jax.config.update, 'jax_enable_x64', jax.config.jax_enable_x64
+        jax.config.update, "jax_enable_x64", jax.config.jax_enable_x64
     )
-    jax.config.update('jax_enable_x64', True)
+    jax.config.update("jax_enable_x64", True)
     grad = jnp.array([[1., 2.], [2., 4.], [3., 6.]], dtype=jnp.float64)
     if transpose:
       grad = grad.T
