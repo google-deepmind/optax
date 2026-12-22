@@ -282,7 +282,7 @@ class DiceLossTest(parameterized.TestCase):
       ).mean()
 
     value_and_grad = jax.jit(
-        jax.value_and_grad(loss), static_argnames=('external_softmax',)
+        jax.value_and_grad(loss), static_argnames=("external_softmax",)
     )
     expected, expected_grad = value_and_grad(logits, external_softmax=False)
     actual, actual_grad = value_and_grad(logits, external_softmax=True)
