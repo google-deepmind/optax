@@ -270,6 +270,25 @@ class DiceLossTest(parameterized.TestCase):
         loss_with_softmax, loss_without_softmax, rtol=1e-6
     )
 
+  def test_probabilities_under_jit_and_grad(self):
+    logits = jax.random.normal(self.key, (2, 4, 4, 3))
+    targets = jax.nn.one_hot(jnp.argmax(logits, axis=-1), 3)
+
+    def loss(x, *, external_softmax):
+      if external_softmax:
+        x = jax.nn.softmax(x, axis=-1)
+      return _segmentation.dice_loss(
+          x, targets, apply_softmax=not external_softmax
+      ).mean()
+
+    value_and_grad = jax.jit(
+        jax.value_and_grad(loss), static_argnames=("external_softmax",)
+    )
+    expected, expected_grad = value_and_grad(logits, external_softmax=False)
+    actual, actual_grad = value_and_grad(logits, external_softmax=True)
+    np.testing.assert_allclose(actual, expected, rtol=1e-6)
+    np.testing.assert_allclose(actual_grad, expected_grad, atol=1e-6)
+
   def test_binary_dice_loss_convenience(self):
     """Test the binary dice loss convenience function."""
     # Test with shape [...] (no channel dimension)

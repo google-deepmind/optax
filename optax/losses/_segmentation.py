@@ -98,7 +98,8 @@ def dice_loss(
       alpha: Weight for false positives. Defaults to 0.5 (standard Dice).
       beta: Weight for false negatives. Defaults to 0.5 (standard Dice).
       apply_softmax: Whether to apply softmax to predictions. Set False if
-          predictions are already probabilities.
+          predictions are already probabilities. The probability sum check
+          runs only for concrete values. Validate inputs before tracing.
       reduction: How to reduce across classes: 'mean', 'sum', or 'none'.
         'none' returns per-class losses.
       ignore_background: If True, excludes the first class (index 0) from loss
@@ -155,7 +156,9 @@ def dice_loss(
   if not apply_softmax:
     # Tolerance for numerical stability
     pred_sums = jnp.sum(predictions, axis=-1)
-    if not jnp.allclose(pred_sums, 1.0, rtol=1e-5):
+    if not isinstance(pred_sums, jax.core.Tracer) and not jnp.allclose(
+        pred_sums, 1.0, rtol=1e-5
+    ):
       raise ValueError(
           "When apply_softmax=False, predictions must be valid "
           "probability distributions that sum to 1 along the class axis. "
