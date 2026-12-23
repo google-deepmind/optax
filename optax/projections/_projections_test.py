@@ -138,6 +138,48 @@ class ProjectionsTest(parameterized.TestCase):
         actual.dtype, proj.projection_simplex(x, positive_scale).dtype
     )
 
+  @parameterized.product(
+      dtype=[jnp.float16, jnp.bfloat16, jnp.float32, jnp.float64],
+      enable_x64=[False, True],
+      jit=[False, True],
+  )
+  def test_projection_simplex_l1_preserve_dtype(self, dtype, enable_x64, jit):
+    old_x64 = jax.config.jax_enable_x64  # pyrefly: ignore[missing-attribute]
+    jax.config.update('jax_enable_x64', enable_x64)
+    try:
+      x = jnp.array([0.3, 0.4, 0.5], dtype=dtype)
+      # float64 inputs are truncated to float32 when x64 is disabled.
+      expected_dtype = x.dtype
+      for project_fn in (
+          proj.projection_simplex,
+          proj.projection_l1_sphere,
+          proj.projection_l1_ball,
+      ):
+        project = jax.jit(project_fn) if jit else project_fn
+        with self.subTest(project_fn=project_fn.__name__):
+          actual = project(x, 1.0)
+          self.assertEqual(actual.dtype, expected_dtype)
+          np.testing.assert_allclose(
+              float(jnp.sum(jnp.abs(actual))), 1.0, atol=1e-2
+          )
+      # The inside-the-ball branch of projection_l1_ball must agree in
+      # dtype with the projection branch.
+      inside = jnp.array([0.1, 0.2], dtype=dtype)
+      project_ball = (
+          jax.jit(proj.projection_l1_ball) if jit else proj.projection_l1_ball
+      )
+      self.assertEqual(project_ball(inside, 1.0).dtype, expected_dtype)
+      # JVP tangent must match the primal dtype.
+      primal, tangent = jax.jvp(
+          lambda v: proj.projection_simplex(v, 1.0),
+          (x,),
+          (jnp.ones_like(x),),
+      )
+      self.assertEqual(primal.dtype, expected_dtype)
+      self.assertEqual(tangent.dtype, expected_dtype)
+    finally:
+      jax.config.update('jax_enable_x64', old_x64)
+
   @parameterized.product(jit=[False, True], large=[False, True])
   def test_projection_simplex_zero_scale_derivatives(self, jit, large):
     value = jnp.finfo(jnp.float32).max if large else 2.0

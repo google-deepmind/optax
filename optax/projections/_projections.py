@@ -93,7 +93,10 @@ def projection_hypercube(tree: Any, scale: Any = 1) -> Any:
 @jax.custom_jvp
 def _projection_unit_simplex(values: jax.typing.ArrayLike) -> jax.Array:
   """Projection onto the unit simplex."""
-  s = 1
+  # Keep s in the input dtype: a plain int divided by the integer index
+  # arrays below would otherwise promote to the default float dtype
+  # (float32, or float64 with jax_enable_x64), widening the result.
+  s = jnp.ones((), dtype=jnp.result_type(values, 1.0))
   # pyrefly: ignore [missing-attribute]
   n_features = values.shape[0]
   u = jnp.sort(values)[::-1]
@@ -114,7 +117,7 @@ def _projection_unit_simplex_jvp(
   supp = primal_out > 0
   card = jnp.count_nonzero(supp)
   tangent_out = supp * values_dot - (jnp.dot(supp, values_dot) / card) * supp
-  return primal_out, tangent_out
+  return primal_out, tangent_out.astype(primal_out.dtype)
 
 
 def projection_simplex(tree: Any, scale: jax.typing.ArrayLike = 1) -> Any:
@@ -159,7 +162,10 @@ def projection_simplex(tree: Any, scale: jax.typing.ArrayLike = 1) -> Any:
   safe_scale = jnp.where(zero_scale, 1, scale)
   safe_values = jnp.where(zero_scale, jnp.zeros_like(values), values)
   new_values = scale * _projection_unit_simplex(safe_values / safe_scale)
-  return unravel_fn(jnp.asarray(new_values))
+  # The scale is a constraint, not data: do not let a wider scale dtype
+  # widen the projected tree.
+  new_values = jnp.asarray(new_values, dtype=jnp.result_type(values, 1.0))
+  return unravel_fn(new_values)
 
 
 def projection_l1_sphere(tree: Any, scale: jax.typing.ArrayLike = 1) -> Any:
