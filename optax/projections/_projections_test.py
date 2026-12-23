@@ -276,6 +276,13 @@ class ProjectionsTest(parameterized.TestCase):
     p = proj.projection_l1_sphere(x, scale)
     np.testing.assert_almost_equal(optax.tree.norm(p, ord=1), scale, decimal=4)
 
+  @parameterized.parameters(
+      ([0.1, 0.0, 0.0],), ([0.0, 0.0, 0.0],), ([0.1, -0.2, 0.0],)
+  )
+  def test_projection_l1_sphere_with_zeros(self, x):
+    p = proj.projection_l1_sphere(jnp.array(x, jnp.float32), 1.0)
+    np.testing.assert_almost_equal(float(jnp.abs(p).sum()), 1.0, decimal=5)
+
   @parameterized.product(
       data_key=['array_1d', 'array_2d', 'tree'], scale=[1.0, 3.21]
   )
