@@ -119,6 +119,26 @@ class TransformTest(parameterized.TestCase):
             updates_sgd_apply_every, zero_update, atol=0.0, rtol=0.0
         )
 
+  @parameterized.named_parameters(
+      ('inf', jnp.inf, 1.0, jnp.inf),
+      ('nan', jnp.nan, 1.0, jnp.nan),
+      ('overflow', 40000.0, 40000.0, jnp.inf),
+  )
+  def test_apply_every_nonfinite_sum(self, first, second, first_sum):
+    tx = transform.apply_every(k=2)
+    update_fn = jax.jit(tx.update)
+    grads = jnp.array([[first], [second], [2.0], [3.0]], dtype=jnp.float16)
+    state = tx.init(jnp.zeros_like(grads[0]))
+    outputs = []
+    for grad in grads:
+      updates, state = update_fn(grad, state)
+      outputs.append(updates)
+
+    expected = jnp.array([[0.0], [first_sum], [0.0], [5.0]], dtype=grads.dtype)
+    test_utils.assert_trees_all_equal(
+        jnp.stack(outputs), expected, err_msg='Unexpected accumulated gradients'
+    )
+
   def test_scale(self):
     updates = self.per_step_updates
     for i in range(1, STEPS + 1):
