@@ -697,6 +697,26 @@ class SparsemaxTest(parameterized.TestCase):
     losses = _classification.multiclass_sparsemax_loss(scores, labels)
     np.testing.assert_allclose(losses, np.array([0.0, 0.0, 0.0]), atol=1e-4)
 
+  def test_multi_class_sequence_scores(self):
+    # Every token has its own probability simplex over the two classes.
+    scores = jnp.array([[[0.0, 0.0], [0.5, 0.0]], [[0.0, 0.5], [0.0, 0.5]]])
+    labels = jnp.array([[0, 0], [0, 1]])
+    loss = _classification.multiclass_sparsemax_loss
+    losses = jax.jit(loss)(scores, labels)
+    np.testing.assert_allclose(losses, [[0.25, 0.0625], [0.5625, 0.0625]])
+
+    # The gradient is the per-token projection minus the one-hot target.
+    grad = jax.grad(lambda x: loss(x, labels).sum())(scores)
+    expected = [[[-0.5, 0.5], [-0.25, 0.25]], [[-0.75, 0.75], [0.25, -0.25]]]
+    np.testing.assert_allclose(grad, expected)
+
+  def test_multi_class_single_example(self):
+    loss = _classification.multiclass_sparsemax_loss(
+        jnp.array([0.0, 0.0, 0.0]), jnp.array(1)
+    )
+    self.assertEqual(loss.shape, ())
+    np.testing.assert_allclose(loss, 1.0 / 3.0, atol=1e-6)
+
   def test_multi_class_gradient(self):
     # Check that the gradient is correct.
     def loss_mean(scores, labels):

@@ -1322,14 +1322,18 @@ def multiclass_sparsemax_loss(
   """Multiclass sparsemax loss.
 
   Args:
-    scores: scores produced by the model.
-    labels: ground-truth integer labels.
+    scores: scores produced by the model, with shape `[..., num_classes]`.
+    labels: ground-truth integer labels, with shape `[...]`.
 
   Returns:
-    loss values
+    A loss for each example, with shape `[...]`.
 
   References:
     Martins et al, `From Softmax to Sparsemax: A Sparse Model of Attention and
     Multi-Label Classification <https://arxiv.org/abs/1602.02068>`, 2016.
   """
-  return jax.vmap(_multiclass_sparsemax_loss)(scores, labels)
+  # Project each class vector independently, including for sequence batches.
+  loss = _multiclass_sparsemax_loss
+  for _ in range(jnp.ndim(scores) - 1):
+    loss = jax.vmap(loss)
+  return loss(scores, labels)
