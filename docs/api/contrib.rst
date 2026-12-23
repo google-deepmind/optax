@@ -36,6 +36,8 @@ are not supported by the main library.
     MomoAdamState
     muon
     MuonState
+    neat
+    ScaleByNeatState
     prodigy
     ProdigyState
     sam
@@ -57,5 +59,6 @@ are not supported by the main library.
     scale_by_acprop
     scale_by_madgrad
     scale_by_muon
+    scale_by_neat
     hutchinson_estimator_diag_hessian
     HutchinsonState
