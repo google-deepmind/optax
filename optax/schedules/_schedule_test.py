@@ -450,6 +450,18 @@ class CosineDecayTest(absltest.TestCase):
         atol=1e-8,
     )
 
+  def test_large_float16_counts(self):
+    counts = jnp.array([0, 16384, 24576, 32768, 60000], dtype=jnp.float16)
+    for steps in (32768, 80000):
+      schedule = _schedule.cosine_decay_schedule(1.0, steps)
+      progress = np.minimum(np.asarray(counts, dtype=np.float64) / steps, 1)
+      expected = 0.5 * (1 + np.cos(np.pi * progress))
+      for fn in (schedule, jax.jit(schedule)):
+        with self.subTest(steps=steps, fn=fn):
+          actual = fn(counts)
+          self.assertEqual(actual.dtype, jnp.float16)
+          np.testing.assert_allclose(actual, expected, atol=1e-3)
+
   def test_with_giant_int_steps(self):
     """Check cosine schedule decay with decay_steps not fitting into int32."""
     schedule_fn = jax.jit(
