@@ -58,6 +58,35 @@ class FenchelYoungTest(absltest.TestCase):
     test_utils.assert_trees_all_close(
         loss_one_hot, loss_one_hot_no_vmap, rtol=1e-4)
 
+  def test_fenchel_young_extra_args(self):
+    # Extra arguments of the loss must be forwarded to the max function.
+    def scaled_logsumexp(scores, temperature=1.0):
+      return temperature * logsumexp(scores / temperature)
+
+    fy_loss = _fenchel_young.make_fenchel_young_loss(scaled_logsumexp)
+    scores = jax.random.normal(jax.random.key(0), (8, 5))
+    targets = jax.nn.one_hot(jnp.argmax(scores, axis=-1), 5)
+    temperature = 3.0
+    expected = (
+        jax.vmap(lambda s: scaled_logsumexp(s, temperature))(scores)
+        - jnp.sum(targets * scores, axis=-1)
+    )
+    with self.subTest("keyword"):
+      loss = fy_loss(scores, targets, temperature=temperature)
+      test_utils.assert_trees_all_close(loss, expected, rtol=1e-5)
+    with self.subTest("positional"):
+      loss = fy_loss(scores, targets, temperature)
+      test_utils.assert_trees_all_close(loss, expected, rtol=1e-5)
+    with self.subTest("jit"):
+      loss = jax.jit(fy_loss)(scores, targets, temperature=temperature)
+      test_utils.assert_trees_all_close(loss, expected, rtol=1e-5)
+    with self.subTest("default"):
+      test_utils.assert_trees_all_close(
+          fy_loss(scores, targets),
+          fy_loss(scores, targets, temperature=1.0),
+          rtol=1e-5,
+      )
+
 
 if __name__ == "__main__":
   absltest.main()
