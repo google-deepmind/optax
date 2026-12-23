@@ -59,7 +59,7 @@ def flatten(
     del offsets[-1]
     flat_split = jnp.split(flat, offsets)
     reshaped = [
-        jnp.reshape(flat_update, update.shape)
+        jnp.reshape(flat_update, jnp.shape(update))
         for flat_update, update in zip(flat_split, updates_flat)
     ]
     return jax.tree.unflatten(treedef, reshaped)
