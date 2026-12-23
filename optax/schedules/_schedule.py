@@ -382,8 +382,15 @@ def cosine_decay_schedule(
         lambda x: float(x) if isinstance(x, int) else x, (decay_steps, count)
     )
 
+    # Both pi * count and the decay length itself can overflow float16
+    # before the division, even though the cosine argument is bounded.
+    use_float32 = jnp.result_type(count, decay_steps) == jnp.float16
+    if use_float32:
+      count = jnp.asarray(count, dtype=jnp.float32)
     count = jnp.minimum(count, decay_steps)
     cosine_decay = 0.5 * (1 + jnp.cos(jnp.pi * count / decay_steps))
+    if use_float32:
+      cosine_decay = cosine_decay.astype(jnp.float16)
     decayed = (1 - alpha) * cosine_decay**exponent + alpha
     return init_value * decayed
 
