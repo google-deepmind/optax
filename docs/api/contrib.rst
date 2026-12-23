@@ -24,6 +24,8 @@ are not supported by the main library.
     dowg
     DoWGState
     dpsgd
+    aggmo
+    ScaleByAggMoState
     galore
     GaLoreState
     madgrad
@@ -55,6 +57,7 @@ are not supported by the main library.
     ScaleBySimplifiedAdEMAMixState
     scale_by_adopt
     scale_by_acprop
+    scale_by_aggmo
     scale_by_madgrad
     scale_by_muon
     hutchinson_estimator_diag_hessian
