@@ -21,7 +21,9 @@ from optax._src import alias
 from optax._src import base
 from optax._src import test_utils
 from optax._src import update
+from optax.contrib import _reduce_on_plateau
 from optax.experimental import _aggregating as aggregating
+from optax.transforms import _combining
 
 
 def _train(
@@ -235,6 +237,72 @@ class AggregatorsTest(parameterized.TestCase):
           mean_var_agg_metrics['var_grads_ema'],
           mean_var_acc_metrics['var_grads_ema'][1::2],
       )
+
+  @parameterized.product(
+      per_elt_axis=[0, None],
+      accumulation_steps=[1, 2],
+      with_preprocessor=[False, True],
+  )
+  def test_process_forwards_extra_args(
+      self, per_elt_axis, accumulation_steps, with_preprocessor
+  ):
+    params = jnp.ones((3,))
+    avg_grads = jnp.array([1.0, -2.0, 3.0])
+    grads = avg_grads if per_elt_axis is None else jnp.stack([avg_grads] * 4)
+    value = jnp.asarray(2.0)
+    base_opt = alias.polyak_sgd()
+    preprocessor = (
+        base.stateless(lambda g, _: g)
+        if with_preprocessor
+        else base.identity()
+    )
+    opt = aggregating.process(
+        preprocessor,
+        aggregating.average_incrementally_updates(
+            per_elt_axis, accumulation_steps
+        ),
+        base_opt,
+    )
+    state = opt.init(params)
+    for _ in range(accumulation_steps):
+      updates, state = opt.update(grads, state, params, value=value)
+    expected, _ = base_opt.update(
+        avg_grads, base_opt.init(params), params, value=value
+    )
+    test_utils.assert_trees_all_close(updates, expected)
+
+  @parameterized.product(accumulation_steps=[1, 2])
+  def test_mean_variance_forwards_extra_args(self, accumulation_steps):
+    params = jnp.ones((3,))
+    grads = jrd.normal(jrd.key(0), (4, 3))
+    base_opt = _combining.chain(
+        alias.sgd(0.1), _reduce_on_plateau.reduce_on_plateau(patience=1)
+    )
+    opt = aggregating.add_mean_variance_to_opt(
+        base_opt, accumulation_steps=accumulation_steps
+    )
+    state = opt.init(params)
+    base_state = base_opt.init(params)
+    # The loss never improves, so the plateau transform has to scale updates.
+    value = jnp.asarray(1.0)
+    for _ in range(4):
+      for _ in range(accumulation_steps):
+        updates, state = opt.update(grads, state, params, value=value)
+      expected, base_state = base_opt.update(
+          jnp.mean(grads, axis=0), base_state, params, value=value
+      )
+      test_utils.assert_trees_all_close(updates, expected, rtol=1e-5)
+
+  def test_process_ignores_unused_extra_args(self):
+    params = jnp.ones((3,))
+    grads = jrd.normal(jrd.key(0), (4, 3))
+    opt = aggregating.process(
+        base.identity(),
+        aggregating.average_per_element_updates(),
+        alias.sgd(0.1),
+    )
+    updates, _ = opt.update(grads, opt.init(params), params, value=1.0)
+    test_utils.assert_trees_all_close(updates, -0.1 * jnp.mean(grads, axis=0))
 
 
 if __name__ == '__main__':

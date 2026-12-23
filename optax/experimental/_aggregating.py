@@ -111,7 +111,7 @@ def process(
     ...     # average
     ...     aggregating.Aggregator(
     ...         init=optax.init_empty_state,
-    ...         update=lambda gs, s, _: (average_grads(gs), s)
+    ...         update=lambda gs, s, _, **extra_args: (average_grads(gs), s)
     ...     ),
     ...     # usual optimizer there
     ...     optax.adam(learning_rate=1e-1),
@@ -132,6 +132,11 @@ def process(
     Step: 1 | Batch loss: 6.20e+00
     Step: 2 | Batch loss: 5.08e+00
   """
+
+  return_aggregator = isinstance(aggregator, Aggregator)
+  preprocessor = base.with_extra_args_support(preprocessor)
+  aggregator = base.with_extra_args_support(aggregator)
+  postprocessor = base.with_extra_args_support(postprocessor)
 
   def init_fn(params) -> tuple[base.OptState, base.OptState, base.OptState]:
     preprocess_state = preprocessor.init(params)
@@ -174,7 +179,7 @@ def process(
         new_postprocess_state,
     )
 
-  if isinstance(aggregator, Aggregator):
+  if return_aggregator:
     return Aggregator(init_fn, update_fn)  # pyrefly: ignore[bad-argument-type]
   else:
     # pyrefly: ignore[bad-argument-type]
@@ -197,8 +202,8 @@ def average_per_element_updates(
     An Aggregator that averages per-element updates.
   """
 
-  def update_fn(per_elt_updates, state, params=None):
-    del params
+  def update_fn(per_elt_updates, state, params=None, **extra_args):
+    del params, extra_args
     avg_updates = jax.tree.map(
         lambda x: jnp.mean(x, axis=per_elt_axis), per_elt_updates
     )
@@ -400,9 +405,10 @@ def get_per_element_mean_and_sum_sq_diff_grads(
   def compute_avg_and_sum_sq_diff(
       per_elt_udpates: base.Updates,
       state: base.OptState,
-      params: base.Params | None,
+      params: base.Params | None = None,
+      **extra_args: Any,
   ) -> tuple[base.Updates, base.Updates]:
-    del params
+    del params, extra_args
     batch_size = get_batch_size_from_per_elt_updates(
         per_elt_udpates, per_elt_axis  # pyrefly: ignore[bad-argument-type]
     )
@@ -436,8 +442,8 @@ def get_per_element_mean_and_sum_sq_diff_grads(
         sum_sq_diff_grads=tree.zeros_like(params),
     )
 
-  def update_fn(per_elt_udpates, state, params=None):
-    del params
+  def update_fn(per_elt_udpates, state, params=None, **extra_args):
+    del params, extra_args
     batch_size = get_batch_size_from_per_elt_updates(
         per_elt_udpates, per_elt_axis  # pyrefly: ignore[bad-argument-type]
     )
@@ -537,8 +543,16 @@ def track_per_element_mean_and_variance_with_ema(
         variance_grads_ema=tree.zeros_like(params),
     )
 
-  def update_fn(updates, state, params=None, *, sum_sq_diff_grads, sample_size):
-    del params
+  def update_fn(
+      updates,
+      state,
+      params=None,
+      *,
+      sum_sq_diff_grads,
+      sample_size,
+      **extra_args,
+  ):
+    del params, extra_args
     mean_grads_ema = jax.tree.map(
         lambda x, y: (1.0 - ema_decay) * x + ema_decay * y,
         updates,
@@ -633,7 +647,7 @@ def add_mean_variance_to_opt(
   ...     opt=opt,
   ...     ema_decay=0.9,
   ...     per_elt_axis=0,
-  ...     num_microbatches=1,
+  ...     accumulation_steps=1,
   ... )
   >>> fun = lambda w, x, y: jnp.mean(jnp.sum((x.dot(w)-y)**2, axis=-1))
   >>> values_and_grads = jax.vmap(jax.value_and_grad(fun), (None, 0, 0))
