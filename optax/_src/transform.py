@@ -701,6 +701,20 @@ def scale_by_adan(
   return base.GradientTransformation(init_fn, update_fn)
 
 
+def _radam_rho(count, b2, rho_inf):
+  b2t = b2**count
+  return rho_inf - 2 * count * b2t / (1 - b2t)
+
+
+def _radam_rectification_factor(rho, rho_inf):
+  return jnp.sqrt(
+      (rho - 4.0)
+      * (rho - 2.0)
+      * rho_inf
+      / ((rho_inf - 4.0) * (rho_inf - 2.0) * rho)
+  )
+
+
 class ScaleByBeliefState(NamedTuple):
   """State for the rescaling by AdaBelief algorithm."""
 
@@ -716,6 +730,7 @@ def scale_by_belief(
     eps_root: jax.typing.ArrayLike = 1e-16,
     *,
     nesterov: bool = False,
+    rectify: bool = False,
 ) -> base.GradientTransformation:
   """Rescale updates according to the AdaBelief algorithm.
 
@@ -729,10 +744,15 @@ def scale_by_belief(
       numerical stability. If backpropagating gradients through the gradient
       transformation (e.g. for meta-learning), this must be non-zero.
     nesterov: Whether to use Nesterov momentum.
+    rectify: Whether to use RAdam variance rectification. Early steps then
+      use bias-corrected momentum without adaptive scaling.
 
   Returns:
     A :class:`optax.GradientTransformation` object.
   """
+
+  if rectify:
+    rho_inf = 2.0 / (1.0 - b2) - 1.0
 
   def init_fn(params):
     mu = optax.tree.zeros_like(params)  # First moment
@@ -758,11 +778,27 @@ def scale_by_belief(
     else:
       mu_hat = optax.tree.bias_correction(mu, b1, count_inc)
     nu_hat = optax.tree.bias_correction(nu, b2, count_inc)
+    if rectify:
+      rho = _radam_rho(count_inc, b2, rho_inf)
+      use_adaptive_update = rho >= 5.0
+      factor = jax.lax.cond(
+          use_adaptive_update,
+          lambda: _radam_rectification_factor(rho, rho_inf),
+          lambda: jnp.ones_like(rho),
+      )
+
+    def rescale(m, v):
+      if m is None:
+        return None
+      if rectify:
+        # Avoid differentiating the square root at zero during warm-up.
+        v = jnp.where(use_adaptive_update, v, 1.0)
+        denom = jnp.where(use_adaptive_update, jnp.sqrt(v) + eps, 1.0)
+        return factor.astype(m.dtype) * m / denom
+      return m / (jnp.sqrt(v) + eps)
+
     updates = jax.tree.map(
-        lambda m, v: None if m is None else m / (jnp.sqrt(v) + eps),
-        mu_hat,
-        nu_hat,
-        is_leaf=lambda x: x is None,
+        rescale, mu_hat, nu_hat, is_leaf=lambda x: x is None
     )
     return updates, ScaleByBeliefState(count=count_inc, mu=mu, nu=nu)
 
@@ -857,12 +893,7 @@ def scale_by_radam(
   ro_inf = 2.0 / (1.0 - b2) - 1.0
 
   def _radam_update(ro, mu_hat, nu_hat):
-    r = jnp.sqrt(
-        (ro - 4.0)
-        * (ro - 2.0)
-        * ro_inf
-        / ((ro_inf - 4.0) * (ro_inf - 2.0) * ro)
-    )
+    r = _radam_rectification_factor(ro, ro_inf)
     updates = jax.tree.map(
         lambda m, v: r.astype(m.dtype) * m / (jnp.sqrt(v + eps_root) + eps),
         mu_hat,
@@ -882,8 +913,7 @@ def scale_by_radam(
     mu = optax.tree.update_moment(updates, state.mu, b1, 1)
     nu = optax.tree.update_moment_per_elem_norm(updates, state.nu, b2, 2)
     count_inc = numerics.safe_increment(state.count)
-    b2t = b2**count_inc
-    ro = ro_inf - 2 * count_inc * b2t / (1 - b2t)
+    ro = _radam_rho(count_inc, b2, ro_inf)
     if nesterov:
       mu_hat = jax.tree.map(
           lambda m, g: b1 * m + (1 - b1) * g,

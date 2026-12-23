@@ -43,6 +43,7 @@ def adabelief(
     weight_decay_mask: MaskOrFn = None,
     *,
     nesterov: bool = False,
+    rectify: bool = False,
 ) -> base.GradientTransformationExtraArgs:
   r"""The AdaBelief optimizer.
 
@@ -108,6 +109,9 @@ def adabelief(
       leaves/subtrees you want to apply the weight decay to, and ``False``
       for those you want to skip.
     nesterov: Whether to use Nesterov momentum.
+    rectify: Whether to apply the variance rectification used by
+      :func:`optax.radam`. Early steps then use bias-corrected momentum
+      without adaptive scaling.
 
   Returns:
     The corresponding :class:`optax.GradientTransformationExtraArgs`.
@@ -147,6 +151,7 @@ def adabelief(
           eps=eps,
           eps_root=eps_root,
           nesterov=nesterov,
+          rectify=rectify,
       ),
   ]
   if weight_decay is not None:
