@@ -889,8 +889,10 @@ def kl_divergence_with_logits(
       jnp.asarray(logits), jnp.asarray(target_logits)
   )
   dtype = jnp.result_type(logits_arr, target_logits_arr)
-  logits_arr = logits_arr.astype(dtype)
-  target_logits_arr = target_logits_arr.astype(dtype)
+  # Accumulate normalizers and evaluate the analytic JVP in at least float32.
+  compute_dtype = jnp.promote_types(dtype, jnp.float32)
+  logits_arr = logits_arr.astype(compute_dtype)
+  target_logits_arr = target_logits_arr.astype(compute_dtype)
   if where is None:
     where_arr = None
   else:
@@ -899,7 +901,7 @@ def kl_divergence_with_logits(
     )
   return _kl_divergence_with_logits_impl(
       logits_arr, target_logits_arr, axis, where_arr
-  )
+  ).astype(dtype)
 
 
 def _pointwise_generalized_kl(
