@@ -529,12 +529,49 @@ def poly_loss_cross_entropy(
   """
   utils.check_subdtype(logits, jnp.floating)
   utils.check_subdtype(labels, jnp.floating)
-  p = jax.nn.softmax(logits, axis=axis, where=where)
-  one_minus_pt = jnp.sum(labels * (1 - p), axis=axis, where=where)
-  cross_entropy = softmax_cross_entropy(
-      logits=logits, labels=labels, axis=axis, where=where
+  out_dtype = jnp.result_type(logits, labels, epsilon)
+  acc_dtype = jnp.float64 if out_dtype == jnp.float64 else jnp.float32
+  logits = jnp.asarray(logits, acc_dtype)
+  labels = jnp.asarray(labels, acc_dtype)
+  if where is not None:
+    where = jnp.asarray(where)
+  largest = jnp.max(logits, axis, where=where, initial=-jnp.inf, keepdims=True)
+  shifted = logits - jax.lax.stop_gradient(largest)
+  if where is not None:
+    shifted = jnp.where(where, shifted, 0.)
+    labels = jnp.where(where, labels, 0.)
+  weights = jnp.exp(shifted)
+  total = jnp.sum(weights, axis, where=where, keepdims=True)
+  total = jnp.where(total == 0, 1., total)  # Empty or fully masked slice.
+
+  # At most one included class can be this confident. Sum the other
+  # probabilities to recover its q = 1-p even when p rounds to one.
+  at_max = shifted == 0
+  confident = at_max & (total < 1 + 1 / 16)
+  normalizer = jnp.squeeze(total, axis=axis)
+  tail = jnp.sum(jnp.where(at_max, 0., weights), axis) / normalizer
+  top_label = jnp.sum(jnp.where(confident, labels, 0.), axis)
+  other_labels = jnp.where(confident, 0., labels)
+  # Factor the shared normalizer out of the other classes' weighted sums.
+  other_mass = jnp.sum(other_labels, axis)
+  other_ce = (
+      other_mass * jnp.log(normalizer) - jnp.sum(other_labels * shifted, axis)
   )
-  return cross_entropy + epsilon * one_minus_pt
+  other_one_minus_pt = (
+      other_mass - jnp.sum(other_labels * weights, axis) / normalizer
+  )
+
+  # Write Poly-1 as [-log(1-q) - q] + (1+epsilon)*q. For the confident
+  # class q < 1/16, so the series sum(q**k/k, k >= 2) also has an accurate
+  # derivative. Truncating at degree n loses a fraction q**(n-1) of it.
+  degree = 14 if acc_dtype == jnp.float64 else 7
+  series = 1 / degree
+  for k in range(degree - 1, 1, -1):
+    series = 1 / k + tail * series
+  epsilon = jnp.asarray(epsilon, acc_dtype)
+  loss = other_ce + epsilon * other_one_minus_pt
+  loss = loss + (top_label * tail) * ((epsilon + 1) + tail * series)
+  return loss.astype(out_dtype)
 
 
 def kl_divergence(
