@@ -236,11 +236,22 @@ def partition(
       >>> param_labels = ('generator', 'discriminator')
 
       >>> tx = optax.partition(
-      >>>     {'generator': optax.adam(0.1), 'discriminator': optax.adam(0.5)},
-      >>>     param_labels)
+      ...     {'generator': optax.adam(0.1), 'discriminator': optax.adam(0.5)},
+      ...     param_labels)
 
-    If you would like to not optimize some parameters, you may wrap
-    :func:`optax.partition` with :func:`optax.masked`.
+    To freeze some parameters, give them a separate label and map it to
+    :func:`optax.set_to_zero`. Wrapping the optimizer in :func:`optax.masked`
+    passes the updates for masked-out parameters through unchanged, so
+    :func:`optax.apply_updates` would add the raw gradients to those parameters.
+    For example, to freeze the first layer of the network above::
+
+      >>> tx = optax.partition(
+      ...     {'frozen': optax.set_to_zero(), 'train': optax.sgd(0.1)},
+      ...     {'linear_1': 'frozen', 'linear_2': 'train'})
+      >>> updates, _ = tx.update(gradients, tx.init(params), params)
+      >>> new_params = optax.apply_updates(params, updates)
+      >>> jnp.array_equal(new_params['linear_1']['w'], params['linear_1']['w'])
+      Array(True, dtype=bool)
   """
 
   transforms = {
