@@ -323,7 +323,7 @@ def softmax_cross_entropy_with_integer_labels(
       dimensions and a label is interpreted as a flat index in a ``logits``
       slice of shape ``logits[axis]``.
     where: Elements to include in the computation of shape ``[batch_size]``
-      or logits.shape.
+      or logits.shape. If the target class is masked, the loss is zero.
 
   Returns:
     Cross-entropy between each prediction and the corresponding target
@@ -404,13 +404,15 @@ def softmax_cross_entropy_with_integer_labels(
   # This is like jnp.take_along_axis(jax.nn.log_softmax(...), ...) except that
   # we avoid subtracting the normalizer from all values, just from the values
   # for the correct labels.
-  label_logits = jnp.take_along_axis(
-      logits, jnp.expand_dims(labels, axis), axis=axis
-  ).take(0, axis=axis)
+  indices = jnp.expand_dims(labels, axis)
+  label_logits = jnp.take_along_axis(logits, indices, axis=axis).squeeze(axis)
   log_normalizers = jax.nn.logsumexp(logits, axis=axis, where=where)
   out = log_normalizers - label_logits
   if where is not None:
-    out = jnp.where(jnp.any(where, axis), out, 0.0)
+    # A per-logit mask can exclude the target even if other classes remain.
+    if where.shape[axis] != 1:
+      where = jnp.take_along_axis(where, indices, axis=axis, fill_value=False)
+    out = jnp.where(where.squeeze(axis), out, 0.0)
   return out
 
 

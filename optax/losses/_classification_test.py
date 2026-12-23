@@ -237,6 +237,30 @@ class SoftmaxCrossEntropyWithIntegerLabelsTest(parameterized.TestCase):
     # Check that outputs where all logits are masked are 0.0.
     np.testing.assert_array_equal(jnp.where(jnp.any(where, -1), 0.0, out), 0)
 
+  def test_masked_target_matches_one_hot_loss_and_gradient(self):
+    logits = jnp.array([[0., 10., 0.], [1., 2., 3.]])
+    labels = jnp.array([1, 0])
+    where = jnp.array([[True, False, True], [True, True, False]])
+
+    def integer_loss(x):
+      return _classification.softmax_cross_entropy_with_integer_labels(
+          x, labels, where=where
+      )
+
+    def one_hot_loss(x):
+      return _classification.softmax_cross_entropy(
+          x, jax.nn.one_hot(labels, 3), where=where
+      )
+
+    np.testing.assert_allclose(
+        integer_loss(logits), one_hot_loss(logits), rtol=1e-6
+    )
+    np.testing.assert_allclose(
+        jax.grad(lambda x: integer_loss(x).sum())(logits),
+        jax.grad(lambda x: one_hot_loss(x).sum())(logits),
+        rtol=1e-6,
+    )
+
   @parameterized.parameters(
       {'axis': 0, 'shape': [4, 5, 6]},
       {'axis': 1, 'shape': [4, 5, 6]},
