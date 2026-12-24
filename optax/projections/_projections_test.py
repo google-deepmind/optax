@@ -326,6 +326,22 @@ class ProjectionsTest(parameterized.TestCase):
     y_expected = (33 / 25, 44 / 25)
     assert optax.tree.allclose(y_actual, y_expected)
 
+  @parameterized.product(
+      project=[proj.projection_hyperplane, proj.projection_halfspace],
+      jit=[False, True],
+      scale=[300.0, 1e-4],
+  )
+  def test_float16_hyperplane_and_halfspace(self, project, jit, scale):
+    # Both constraints project this point onto x[0] = 1. Squaring the
+    # normal in float16 overflows or underflows for these two scales.
+    x = {'p': jnp.array([2.0, 3.0], dtype=jnp.float16)}
+    a = {'p': jnp.array([scale, 0.0], dtype=jnp.float16)}
+    if jit:
+      project = jax.jit(project)
+    result = project(x, a, jnp.float16(scale))
+    self.assertEqual(result['p'].dtype, x['p'].dtype)
+    np.testing.assert_array_equal(result['p'], [1.0, 3.0])
+
   def test_projection_hyperplane(self):
     x = (1.0, 2.0)
     a = (3.0, 4.0)
