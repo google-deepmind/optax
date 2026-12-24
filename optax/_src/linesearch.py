@@ -338,7 +338,7 @@ def scale_by_backtracking_linesearch(
     # Slope of lr -> value_fn(params + lr * updates) at lr = 0
     # Should be negative to ensure that there exists a lr (potentially
     # infinitesimal) that satisfies the criterion.
-    slope = optax.tree.real(optax.tree.vdot(updates, optax.tree.conj(grad)))
+    slope = optax.tree.real(optax.tree.vdot(updates, grad))
 
     def cond_fn(
         search_state: BacktrackingLineSearchState,
