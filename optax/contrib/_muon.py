@@ -338,10 +338,18 @@ def orthogonalize_via_newton_schulz(
       raise ValueError(f'Unknown preconditioning {preconditioning}')
     _ns_iterator = ns_iterators[preconditioning]
 
+    # Rescale large inputs before preconditioning to avoid intermediate overflow
+    # in squared norms / Gram matrices (especially in float16 and bfloat16).
+    max_abs = jnp.max(jnp.abs(x))
+    scale = jnp.where(jnp.isfinite(max_abs) & (max_abs > 1.0), max_abs, 1.0)
+    x = x / scale.astype(x.dtype)
+    eps_scaled = eps / scale
+
     if preconditioning == 'frobenius':
-      x /= jnp.linalg.norm(x, ord='fro') + eps
+      x /= jnp.linalg.norm(x, ord='fro') + eps_scaled
     elif preconditioning == 'spectral':
-      x /= jnp.linalg.norm(x, ord=2) + eps
+      x_svd = x.astype(jnp.float32) if x.dtype in (jnp.float16, jnp.bfloat16) else x
+      x /= jnp.linalg.norm(x_svd, ord=2).astype(x.dtype) + eps_scaled
     else:
       pass
 
