@@ -13,6 +13,9 @@ are not supported by the main library.
     ademamix
     adopt
     simplified_ademamix
+    bf16_master_weights
+    bf16_master_params
+    Bf16MasterWeightsState
     cocob
     COCOBState
     dadapt_adamw

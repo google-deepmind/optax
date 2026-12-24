@@ -19,7 +19,9 @@ from absl.testing import parameterized
 import jax
 import jax.numpy as jnp
 from optax import contrib
+from optax._src import alias
 from optax._src import test_utils
+from optax._src import update
 from optax._src import utils
 
 # Set device count before the JAX backend is initialized so that
@@ -30,6 +32,7 @@ OPTIMIZERS = {
     'acprop': contrib.acprop(1e-3),
     'ademamix': contrib.ademamix(1e-3),
     'adopt': contrib.adopt(1e-2),
+    'bf16_master_weights': contrib.bf16_master_weights(alias.adam(1e-3)),
     'cocob': contrib.cocob(),
     'dadapt_adamw': contrib.dadapt_adamw(1e-1),
     'dog': contrib.dog(1.0),
@@ -58,7 +61,9 @@ class ContribShardingTest(parameterized.TestCase):
     mesh = jax.make_mesh(
         (8,), ('x',), axis_types=(jax.sharding.AxisType.Explicit,)
     )
-    sharding = jax.sharding.NamedSharding(mesh, jax.P(None, 'x'))
+    sharding = jax.sharding.NamedSharding(
+        mesh, jax.sharding.PartitionSpec(None, 'x')
+    )
 
     with jax.set_mesh(mesh):
       params = jnp.zeros((2, 8, 4), dtype=jnp.bfloat16, out_sharding=sharding)
@@ -69,6 +74,45 @@ class ContribShardingTest(parameterized.TestCase):
           jax.tree.map(jax.typeof, state),
           jax.tree.map(jax.typeof, state_after_update),
       )
+
+  def test_bf16_master_weights_remainder_follows_param_sharding(self):
+    mesh = jax.make_mesh((8,), ('x',))
+    sharding = jax.sharding.NamedSharding(
+        mesh, jax.sharding.PartitionSpec(None, 'x')
+    )
+    w = jax.random.normal(jax.random.key(0), (16, 64)).astype(jnp.bfloat16)
+    params = {'w': w, 'b': jnp.zeros((64,), jnp.float32)}
+    opt = contrib.bf16_master_weights(alias.adam(1e-4))
+
+    def train(params):
+      @jax.jit
+      def step(params, state):
+        grads = jax.tree.map(
+            lambda p: jnp.sin(p.astype(jnp.float32) * 7).astype(p.dtype),
+            params,
+        )
+        updates, state = opt.update(grads, state, params)
+        return update.apply_updates(params, updates), state
+
+      state = jax.jit(opt.init)(params)
+      for _ in range(20):
+        params, state = step(params, state)
+      return params, state
+
+    sharded = dict(params, w=jax.device_put(w, sharding))
+    state = opt.init(sharded)
+    self.assertEqual(state.remainder['w'].sharding, sharding)
+    out, state = train(sharded)
+    self.assertTrue(
+        state.remainder['w'].sharding.is_equivalent_to(sharding, 2)
+    )
+    self.assertTrue(out['w'].sharding.is_equivalent_to(sharding, 2))
+
+    ref, ref_state = train(params)
+    test_utils.assert_trees_all_equal(
+        contrib.bf16_master_params(out, state),
+        contrib.bf16_master_params(ref, ref_state),
+    )
 
 
 if __name__ == '__main__':
