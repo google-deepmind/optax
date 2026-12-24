@@ -241,8 +241,8 @@ def piecewise_constant_schedule(
     v = init_value
     if boundaries_and_scales is not None:
       for threshold, scale in sorted(boundaries_and_scales.items()):
-        indicator = jnp.maximum(0.0, jnp.sign(threshold - count))
-        v = v * indicator + (1 - indicator) * scale * v
+        # Subtracting the step from the threshold wraps for unsigned counts.
+        v = v * jnp.where(count >= threshold, scale, 1.0)
     return v
 
   return schedule

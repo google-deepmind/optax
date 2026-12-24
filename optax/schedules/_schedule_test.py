@@ -142,6 +142,14 @@ class PolynomialTest(absltest.TestCase):
 
 class PiecewiseConstantTest(absltest.TestCase):
 
+  def test_unsigned_steps(self):
+    schedule = _schedule.piecewise_constant_schedule(1.0, {2: 0.5, 5: 0.1})
+    steps = jnp.arange(8, dtype=jnp.uint32)
+    np.testing.assert_allclose(
+        jax.jit(jax.vmap(schedule))(steps),
+        [1.0, 1.0, 0.5, 0.5, 0.5, 0.05, 0.05, 0.05],
+    )
+
   def test_positive(self):
     """Check piecewise constant schedule of positive values."""
     # Get schedule function.
