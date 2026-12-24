@@ -520,6 +520,21 @@ class DiceLossTest(parameterized.TestCase):
 
     self.assertIn("valid probability distributions", str(context.exception))
 
+  @parameterized.parameters(1, 10, 100)
+  def test_ignored_background_does_not_rescale_foreground(self, background):
+    # Miss the only foreground pixel. Correctly predicted background pixels
+    # do not change the foreground intersection or either foreground sum.
+    targets = jax.nn.one_hot(jnp.array([[1] + [0] * background]), 2)
+    predictions = jnp.broadcast_to(jnp.array([1.0, 0.0]), targets.shape)
+    loss = _segmentation.multiclass_generalized_dice_loss(
+        predictions,
+        targets,
+        smooth=0.0,
+        apply_softmax=False,
+        ignore_background=True,
+    )
+    np.testing.assert_allclose(loss, 1.0)
+
   def test_generalized_dice_loss_ignore_background(self):
     """Test ignore_background parameter in generalized dice loss."""
     predictions = jax.random.normal(self.key, (2, 16, 16, 4))
