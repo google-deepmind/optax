@@ -320,6 +320,29 @@ def projection_vector(x: Any, a: Any) -> Any:
   return optax.tree.scale(scalar, a)
 
 
+def _project_linear_constraint(
+    x: Any, a: Any, b: jax.typing.ArrayLike, *, halfspace: bool
+) -> Any:
+  """Evaluate the correction in float32 for float16 constraint normals."""
+  output_dtype = None
+  if any(jnp.result_type(v) == jnp.float16 for v in jax.tree.leaves(a)):
+    # The squared norm can overflow or underflow even if the projection
+    # itself is representable. Round only after applying the correction.
+    output_dtype = jnp.result_type(*jax.tree.leaves((x, a, b)))
+    x, a, b = jax.tree.map(
+        lambda v: jnp.asarray(v, jnp.float32)
+        if jnp.result_type(v) == jnp.float16
+        else v,
+        (x, a, b),
+    )
+
+  # pyrefly: ignore[unsupported-operation]
+  scalar = (b - optax.tree.vdot(x, a)) / optax.tree.vdot(a, a)
+  if halfspace:
+    scalar = jnp.clip(scalar, max=0)
+  return optax.tree.cast(optax.tree.add_scale(x, scalar, a), output_dtype)
+
+
 def projection_hyperplane(x: Any, a: Any, b: jax.typing.ArrayLike) -> Any:
   r"""Projection onto a hyperplane.
 
@@ -340,9 +363,7 @@ def projection_hyperplane(x: Any, a: Any, b: jax.typing.ArrayLike) -> Any:
   Returns:
     tree with the same structure as ``x``.
   """
-  # pyrefly: ignore[unsupported-operation]
-  scalar = (b - optax.tree.vdot(x, a)) / optax.tree.vdot(a, a)
-  return optax.tree.add_scale(x, scalar, a)
+  return _project_linear_constraint(x, a, b, halfspace=False)
 
 
 def projection_halfspace(x: Any, a: Any, b: jax.typing.ArrayLike) -> Any:
@@ -365,7 +386,4 @@ def projection_halfspace(x: Any, a: Any, b: jax.typing.ArrayLike) -> Any:
   Returns:
     tree with the same structure as ``x``.
   """
-  # pyrefly: ignore[unsupported-operation]
-  scalar = (b - optax.tree.vdot(x, a)) / optax.tree.vdot(a, a)
-  scalar = jnp.clip(scalar, max=0)
-  return optax.tree.add_scale(x, scalar, a)
+  return _project_linear_constraint(x, a, b, halfspace=True)
