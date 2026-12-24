@@ -361,6 +361,32 @@ class ReduceLROnPlateauTest(parameterized.TestCase):
     test_utils.assert_trees_all_close(plateau_count, 0)
     test_utils.assert_trees_all_close(scale, 0.5)
 
+  def test_float16_high_rtol_positive_metric(self):
+    """Test float16 positive metrics when rtol rounds to 1 in float16."""
+    transform = _reduce_on_plateau.reduce_on_plateau(
+        factor=0.5,
+        patience=1,
+        rtol=0.9999,
+        atol=0.0,
+        cooldown=0,
+        accumulation_size=1,
+        min_scale=0.0,
+    )
+    one = jnp.array(1.0, dtype=jnp.float16)
+    state = transform.init(one)
+    update_fn = jax.jit(transform.update)
+
+    _, state = update_fn(
+        updates=one, state=state, value=jnp.array(1.0, dtype=jnp.float16)
+    )
+    _, state = update_fn(
+        updates=one, state=state, value=jnp.array(0.0, dtype=jnp.float16)
+    )
+    scale, best_value, plateau_count, *_ = state
+    test_utils.assert_trees_all_close(best_value, jnp.array(0.0, jnp.float16))
+    test_utils.assert_trees_all_close(plateau_count, 0)
+    test_utils.assert_trees_all_close(scale, jnp.array(1.0, jnp.float16))
+
 
 if __name__ == '__main__':
   absltest.main()
