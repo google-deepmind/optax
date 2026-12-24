@@ -250,8 +250,13 @@ def multiclass_generalized_dice_loss(
   epsilon = 1e-7
   class_weights = 1.0 / (class_frequencies**2 + epsilon)
 
-  # Normalize weights
-  class_weights = class_weights / jnp.sum(class_weights) * len(class_weights)
+  # Normalize over the classes retained by dice_loss, keeping channel indices
+  # aligned until dice_loss drops the background after computing probabilities.
+  num_classes = len(class_weights)
+  if ignore_background and num_classes > 1:
+    class_weights = class_weights.at[0].set(0.0)
+    num_classes -= 1
+  class_weights = class_weights / jnp.sum(class_weights) * num_classes
 
   return jnp.mean(
       dice_loss(
