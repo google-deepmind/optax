@@ -585,7 +585,11 @@ def muon(
     weight_decay_mask: A tree with same structure as (or a prefix of) the params
       PyTree, or a Callable that returns such a pytree given the params/updates.
       The leaves should be booleans, `True` for leaves/subtrees you want to
-      apply the weight decay to, and `False` for those you want to skip.
+      apply the weight decay to, and `False` for those you want to skip. The
+      mask applies to both the Muon and the Adam (`adam_weight_decay`) weight
+      decay. A Callable is called once for each, with the leaves of the other
+      replaced by `optax.MaskedNode`, so it should use `jax.tree.map` instead
+      of reading a leaf directly.
     mu_dtype: Data type of the momentum accumulator.
     nesterov: Whether to use Nesterov momentum.
     adaptive: Whether to scale the updates by the dual norm of the
@@ -662,6 +666,11 @@ def muon(
   else:
     ns_coeffs_ = ns_coeffs
 
+  # Without Adam weight decay a callable mask may read Muon leaves directly.
+  no_adam_decay = (
+      isinstance(adam_weight_decay, (int, float)) and adam_weight_decay == 0)
+  adam_mask = None if no_adam_decay else weight_decay_mask
+
   # None at root indicates the default 2D rule.
   if muon_weight_dimension_numbers is None:
     param_labels = lambda params: jax.tree.map(
@@ -726,6 +735,7 @@ def muon(
               eps_root=adam_eps_root,
               # pyrefly: ignore[bad-argument-type]
               weight_decay=adam_weight_decay,
+              mask=adam_mask,
               mu_dtype=mu_dtype,
               nesterov=nesterov,
           ),
