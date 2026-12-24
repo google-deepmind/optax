@@ -388,7 +388,6 @@ def simplified_ademamix(
 
     \begin{align*}
       m_1^{(t)} &\leftarrow \beta_1 \cdot m_1^{(t-1)} + g^{(t)} \\
-      g^{(t)} \\
       \nu^{(t)} &\leftarrow \beta_2 \cdot \nu^{(t-1)} + (1-\beta_2) \cdot
       {g^{(t)}}^2 \\
       \hat{\nu}^{(t)} &\leftarrow \nu^{(t)} / {(1-\beta_2^{(t)})} \\
@@ -396,7 +395,7 @@ def simplified_ademamix(
       \frac{(m_1^{(t)} + \alpha g^{(t)})}{\left(\sqrt{\hat{\nu}^{(t)}
       + \bar{\varepsilon}} + \varepsilon\right)} + \lambda \theta^{(t-1)}
       \right).\\
-      S^{(t)} &\leftarrow (m_1^{(t)}, m_2^{(t)}, v^{(t)}).
+      S^{(t)} &\leftarrow (m_1^{(t)}, \nu^{(t)}).
     \end{align*}
 
   Examples:

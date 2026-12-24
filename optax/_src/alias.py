@@ -1467,7 +1467,7 @@ def signum(
   The update :math:`u_t` is defined from the gradients :math:`g_t` as:
 
   .. math::
-    m_t \leftarrow \beta\, m_t + (1 - \beta)\, g_t \\
+    m_t \leftarrow \beta\, m_{t-1} + (1 - \beta)\, g_t \\
     u_t \leftarrow -\alpha_t\, \text{sign}\,(m_t),
 
   where :math:`\alpha_t` a given learning rate at iteration :math:`t`,
@@ -1690,6 +1690,15 @@ def optimistic_adam(
       S_t &\leftarrow (m_t, v_t, r_t).
     \end{align*}
 
+  where :math:`r_0 = r_1`.
+
+  With the keyword argument `nesterov=True` (the default), the optimizer uses
+  Nesterov momentum, replacing the above :math:`\hat{m}_t` with
+
+  .. math::
+      \hat{m}_t \leftarrow
+        \beta_1 m_t / {(1-\beta_1^{t+1})} + (1 - \beta_1) g_t / {(1-\beta_1^t)}.
+
   Args:
     learning_rate: A global scaling factor, either fixed or evolving along
       iterations with a scheduler, see :func:`optax.scale_by_learning_rate`.
@@ -1788,7 +1797,7 @@ def optimistic_adam_v2(
 
   The algorithm is as follows. First, we define the following parameters:
 
-  - :math:`learning_rate`: the learning rate.
+  - :math:`\eta_t`: the learning rate.
   - :math:`\alpha`: the alpha rate in optimistic gradient descent.
   - :math:`\beta`: the beta rate in optimistic gradient descent.
   - :math:`\beta_1` the exponential decay rate for the first moment estimate.
@@ -1816,9 +1825,18 @@ def optimistic_adam_v2(
       \hat{v}_t &\leftarrow v_t / {(1 - \beta_2^t)} \\
       r_t &\leftarrow \hat{m}_t / \left({\sqrt{\hat{v}_t +
         \bar{\varepsilon}} + \varepsilon} \right) \\
-      u_t &\leftarrow -\alpha_t r_t - o_t (r_t - r_{t - 1}) \\
+      u_t &\leftarrow -\eta_t (\alpha r_t + \beta (r_t - r_{t - 1})) \\
       S_t &\leftarrow (m_t, v_t, r_t).
     \end{align*}
+
+  where :math:`r_0 = r_1`.
+
+  With the keyword argument `nesterov=True` (the default), the optimizer uses
+  Nesterov momentum, replacing the above :math:`\hat{m}_t` with
+
+  .. math::
+      \hat{m}_t \leftarrow
+        \beta_1 m_t / {(1-\beta_1^{t+1})} + (1 - \beta_1) g_t / {(1-\beta_1^t)}.
 
   Args:
     learning_rate: A global scaling factor, either fixed or evolving along
@@ -2693,7 +2711,7 @@ def lbfgs(
         \begin{cases}
           (\delta w_{k-1}^\top \delta u_{k-1}) /
           (\delta u_{k-1}^\top \delta u_{k-1})
-          & \text{if} \ \texttt{scale\_init\_hess} \\
+          & \text{if} \ \texttt{scale\_init\_precond} \\
           1 & \text{otherwise}
         \end{cases},
     \end{align*}
