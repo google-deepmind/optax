@@ -297,9 +297,21 @@ def tree_norm(tree: Any,
     a scalar value.
   """
   if ord is None or ord == 2:
-    squared_tree = jax.tree.map(_square, tree)
-    sqnorm = tree_sum(squared_tree)
-    return jnp.array(sqnorm if squared else jnp.sqrt(sqnorm))
+    if squared:
+      squared_tree = jax.tree.map(_square, tree)
+      sqnorm = tree_sum(squared_tree)
+      return jnp.array(sqnorm)
+    # Scale by max-abs to avoid intermediate overflow/underflow when squaring.
+    max_abs = tree_max(jax.tree.map(jnp.abs, tree))
+    safe_scale = jnp.where((max_abs > 0) & jnp.isfinite(max_abs), max_abs, 1)
+    scaled_tree = jax.tree.map(lambda x: x / safe_scale, tree)
+    sqnorm = tree_sum(jax.tree.map(_square, scaled_tree))
+    safe_sqnorm = jnp.where(max_abs > 0, sqnorm, 1)
+    return jnp.where(
+        jnp.isfinite(max_abs),
+        jnp.where(max_abs > 0, max_abs * jnp.sqrt(safe_sqnorm), max_abs),
+        max_abs,
+    )
   elif ord == 1:
     ret = tree_sum(jax.tree.map(jnp.abs, tree))
   elif ord == jnp.inf or ord in ('inf', 'infinity'):
