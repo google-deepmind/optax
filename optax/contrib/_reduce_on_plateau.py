@@ -115,9 +115,17 @@ def reduce_on_plateau(
   def _update_scale(state):
     # Update plateau count and check if plateaued
     avg_value = state.avg_value
-    has_improved = jnp.where(
-        avg_value < (1 - rtol) * state.best_value - atol, 1, 0
+    scaled_best = jnp.where(
+        state.best_value >= 0,
+        (1 - rtol) * state.best_value,
+        (1 + rtol) * state.best_value,
     )
+    threshold = jnp.where(
+        jnp.isinf(state.best_value),
+        state.best_value,
+        scaled_best - atol,
+    )
+    has_improved = jnp.where(avg_value < threshold, 1, 0)
     new_best_value: jax.Array = jnp.where(
         has_improved, avg_value.astype(state.best_value.dtype), state.best_value
     )

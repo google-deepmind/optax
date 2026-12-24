@@ -260,6 +260,133 @@ class ReduceLROnPlateauTest(parameterized.TestCase):
     # Check that the best value was tracked across the stream
     test_utils.assert_trees_all_close(best_value, 3.0)
 
+  @parameterized.parameters(False, True)
+  def test_negative_metric_values(self, enable_x64):
+    """Test relative threshold and plateau detection for negative metrics."""
+    jax.config.update('jax_enable_x64', enable_x64)
+    transform = _reduce_on_plateau.reduce_on_plateau(
+        factor=0.5,
+        patience=2,
+        rtol=0.1,
+        atol=0.0,
+        cooldown=0,
+        accumulation_size=1,
+        min_scale=0.0,
+    )
+    update_fn = jax.jit(transform.update)
+    state = transform.init(self.updates['params'])
+
+    # First finite negative metric establishes best_value = -10.0.
+    _, state = update_fn(
+        updates=self.updates, state=state, value=jnp.asarray(-10.0, dtype=float)
+    )
+    scale, best_value, plateau_count, *_ = state
+    test_utils.assert_trees_all_close(best_value, -10.0)
+    test_utils.assert_trees_all_close(plateau_count, 0)
+    test_utils.assert_trees_all_close(scale, 1.0)
+
+    # Worsening (-9.5), constant (-10.0), and insufficient improvement (-10.5)
+    # do not beat the threshold -10.0 - 0.1 * 10.0 = -11.0.
+    _, state = update_fn(
+        updates=self.updates, state=state, value=jnp.asarray(-9.5, dtype=float)
+    )
+    scale, best_value, plateau_count, *_ = state
+    test_utils.assert_trees_all_close(best_value, -10.0)
+    test_utils.assert_trees_all_close(plateau_count, 1)
+    test_utils.assert_trees_all_close(scale, 1.0)
+
+    # Second non-improving step hits patience=2 and reduces scale.
+    _, state = update_fn(
+        updates=self.updates, state=state, value=jnp.asarray(-10.5, dtype=float)
+    )
+    scale, best_value, plateau_count, *_ = state
+    test_utils.assert_trees_all_close(best_value, -10.0)
+    test_utils.assert_trees_all_close(plateau_count, 0)
+    test_utils.assert_trees_all_close(scale, 0.5)
+
+    # Constant value also increments plateau_count.
+    _, state = update_fn(
+        updates=self.updates, state=state, value=jnp.asarray(-10.0, dtype=float)
+    )
+    scale, best_value, plateau_count, *_ = state
+    test_utils.assert_trees_all_close(best_value, -10.0)
+    test_utils.assert_trees_all_close(plateau_count, 1)
+    test_utils.assert_trees_all_close(scale, 0.5)
+
+    # Sufficient improvement (< -11.0) updates best_value and resets count.
+    _, state = update_fn(
+        updates=self.updates, state=state, value=jnp.asarray(-11.5, dtype=float)
+    )
+    scale, best_value, plateau_count, *_ = state
+    test_utils.assert_trees_all_close(best_value, -11.5)
+    test_utils.assert_trees_all_close(plateau_count, 0)
+    test_utils.assert_trees_all_close(scale, 0.5)
+
+  def test_rtol_one_improves_on_initial_inf(self):
+    """Test that rtol=1.0 accepts the first finite metric over initial +inf."""
+    transform = _reduce_on_plateau.reduce_on_plateau(
+        factor=0.5,
+        patience=1,
+        rtol=1.0,
+        atol=0.0,
+        cooldown=0,
+        accumulation_size=1,
+        min_scale=0.0,
+    )
+    state = transform.init(self.updates['params'])
+
+    # First finite metric must improve over initial best_value=+inf.
+    _, state = transform.update(
+        updates=self.updates, state=state, value=jnp.asarray(5.0, dtype=float)
+    )
+    scale, best_value, plateau_count, *_ = state
+    test_utils.assert_trees_all_close(best_value, 5.0)
+    test_utils.assert_trees_all_close(plateau_count, 0)
+    test_utils.assert_trees_all_close(scale, 1.0)
+
+    # With best_value=5.0 and rtol=1.0, threshold is 5.0 - 1.0 * 5.0 = 0.0.
+    _, state = transform.update(
+        updates=self.updates, state=state, value=jnp.asarray(1.0, dtype=float)
+    )
+    scale, best_value, *_ = state
+    test_utils.assert_trees_all_close(best_value, 5.0)
+    test_utils.assert_trees_all_close(scale, 0.5)
+
+    # A value strictly below 0.0 improves upon best_value=5.0.
+    _, state = transform.update(
+        updates=self.updates, state=state, value=jnp.asarray(-0.1, dtype=float)
+    )
+    scale, best_value, plateau_count, *_ = state
+    test_utils.assert_trees_all_close(best_value, -0.1)
+    test_utils.assert_trees_all_close(plateau_count, 0)
+    test_utils.assert_trees_all_close(scale, 0.5)
+
+  def test_float16_high_rtol_positive_metric(self):
+    """Test float16 positive metrics when rtol rounds to 1 in float16."""
+    transform = _reduce_on_plateau.reduce_on_plateau(
+        factor=0.5,
+        patience=1,
+        rtol=0.9999,
+        atol=0.0,
+        cooldown=0,
+        accumulation_size=1,
+        min_scale=0.0,
+    )
+    one = jnp.array(1.0, dtype=jnp.float16)
+    state = transform.init(one)
+    update_fn = jax.jit(transform.update)
+
+    _, state = update_fn(
+        updates=one, state=state, value=jnp.array(1.0, dtype=jnp.float16)
+    )
+    _, state = update_fn(
+        updates=one, state=state, value=jnp.array(0.0, dtype=jnp.float16)
+    )
+    scale, best_value, plateau_count, *_ = state
+    test_utils.assert_trees_all_close(best_value, jnp.array(0.0, jnp.float16))
+    test_utils.assert_trees_all_close(plateau_count, 0)
+    test_utils.assert_trees_all_close(scale, jnp.array(1.0, jnp.float16))
+
 
 if __name__ == '__main__':
   absltest.main()
