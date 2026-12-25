@@ -1351,10 +1351,10 @@ def noisy_sgd(
   Args:
     learning_rate: A global scaling factor, either fixed or evolving along
       iterations with a scheduler, see :func:`optax.scale_by_learning_rate`.
+    key: random generator key for noise generation, e.g. ``jax.random.key(0)``.
     eta: Initial variance for the Gaussian noise added to gradients.
     gamma: A parameter controlling the annealing of noise over time ``t``, the
       variance decays according to ``(1+t)**(-gamma)``.
-    key: random generator key for noise generation, e.g. ``jax.random.key(0)``.
 
   Returns:
     The corresponding :class:`optax.GradientTransformationExtraArgs`.
