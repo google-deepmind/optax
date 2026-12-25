@@ -16,12 +16,12 @@
 
 
 import functools
+import inspect
 
 from absl.testing import absltest
 from absl.testing import parameterized
 import jax
 import jax.numpy as jnp
-import numpy as np
 from optax._src import alias
 from optax._src import combine
 from optax._src import numerics
@@ -438,22 +438,19 @@ class AliasTest(parameterized.TestCase):
 class NoisySgdSignatureTest(absltest.TestCase):
   """Tests for the noisy_sgd signature, see issue #1858."""
 
-  def test_key_is_required(self):
-    with self.assertRaises(TypeError):
-      alias.noisy_sgd(1e-2)  # missing required argument: 'key'
-
-  def test_eta_gamma_are_keyword_only(self):
-    with self.assertRaises(TypeError):
-      # pylint: disable-next=too-many-function-args
-      alias.noisy_sgd(1e-2, 0, 0.01)  # eta cannot be passed positionally
-    with self.assertRaises(TypeError):
-      # pylint: disable-next=too-many-function-args
-      alias.noisy_sgd(1e-2, 0, 0.01, 0.55)  # eta/gamma positional
-
-  def test_seed_is_removed(self):
-    with self.assertRaises(TypeError):
-      # pylint: disable-next=unexpected-keyword-arg
-      alias.noisy_sgd(1e-2, 0, seed=0)
+  def test_signature(self):
+    params = inspect.signature(alias.noisy_sgd).parameters
+    self.assertEqual(
+        list(params), ['learning_rate', 'key', 'eta', 'gamma'])
+    # key is required: it has no default.
+    self.assertIs(params['key'].default, inspect.Parameter.empty)
+    # eta and gamma are keyword-only.
+    self.assertEqual(
+        params['eta'].kind, inspect.Parameter.KEYWORD_ONLY)
+    self.assertEqual(
+        params['gamma'].kind, inspect.Parameter.KEYWORD_ONLY)
+    # The deprecated seed argument is removed.
+    self.assertNotIn('seed', params)
 
   def test_update_works_with_key(self):
     opt = alias.noisy_sgd(1e-2, key=0)
@@ -477,7 +474,8 @@ class NoisySgdSignatureTest(absltest.TestCase):
     grads = jnp.array([-0.5, 0.5, -1.0])
     updates_new, _ = opt_new.update(grads, state_new, params)
     updates_ref, _ = opt_ref.update(grads, state_ref, params)
-    np.testing.assert_allclose(updates_new, updates_ref, rtol=1e-6)
+    test_utils.assert_trees_all_close(
+        updates_new, updates_ref, rtol=1e-6)
 
 
 if __name__ == '__main__':
