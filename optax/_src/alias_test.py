@@ -444,12 +444,15 @@ class NoisySgdSignatureTest(absltest.TestCase):
 
   def test_eta_gamma_are_keyword_only(self):
     with self.assertRaises(TypeError):
+      # pylint: disable-next=too-many-function-args
       alias.noisy_sgd(1e-2, 0, 0.01)  # eta cannot be passed positionally
     with self.assertRaises(TypeError):
+      # pylint: disable-next=too-many-function-args
       alias.noisy_sgd(1e-2, 0, 0.01, 0.55)  # eta/gamma positional
 
   def test_seed_is_removed(self):
     with self.assertRaises(TypeError):
+      # pylint: disable-next=unexpected-keyword-arg
       alias.noisy_sgd(1e-2, 0, seed=0)
 
   def test_update_works_with_key(self):
