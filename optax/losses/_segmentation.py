@@ -250,8 +250,20 @@ def multiclass_generalized_dice_loss(
   epsilon = 1e-7
   class_weights = 1.0 / (class_frequencies**2 + epsilon)
 
-  # Normalize weights
-  class_weights = class_weights / jnp.sum(class_weights) * len(class_weights)
+  # Normalize weights over the classes that contribute to the loss. When
+  # the background class is ignored, including it here would let the
+  # background frequency rescale the loss even though its own term is
+  # dropped by dice_loss. The weight vector stays aligned with all
+  # channels, since dice_loss applies the weights before dropping the
+  # background term. A single class is never dropped (see dice_loss), so
+  # it is normalized as usual.
+  if ignore_background and len(class_weights) > 1:
+    retained_weights = class_weights[1:]
+    class_weights = (
+        class_weights / jnp.sum(retained_weights) * len(retained_weights)
+    )
+  else:
+    class_weights = class_weights / jnp.sum(class_weights) * len(class_weights)
 
   return jnp.mean(
       dice_loss(

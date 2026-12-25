@@ -539,6 +539,27 @@ class DiceLossTest(parameterized.TestCase):
     self.assertTrue(jnp.isfinite(gdl_with_bg))
     self.assertTrue(jnp.isfinite(gdl_no_bg))
 
+  def test_generalized_dice_loss_ignore_background_frequency(self):
+    """Ignored background frequency must not rescale the loss.
+
+    Regression test for
+    https://github.com/google-deepmind/optax/issues/1960: the single
+    foreground pixel is always missed and the added background pixels are
+    predicted correctly, so the loss is 1 regardless of how many
+    background pixels there are.
+    """
+    for num_background in (1, 10, 100):
+      targets = jax.nn.one_hot(jnp.array([[1] + [0] * num_background]), 2)
+      predictions = jnp.broadcast_to(jnp.array([1.0, 0.0]), targets.shape)
+      loss = _segmentation.multiclass_generalized_dice_loss(
+          predictions,
+          targets,
+          ignore_background=True,
+          apply_softmax=False,
+          smooth=0.0,
+      )
+      np.testing.assert_allclose(loss, 1.0, rtol=1e-6)
+
 
 if __name__ == "__main__":
   absltest.main()
