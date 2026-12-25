@@ -1690,7 +1690,7 @@ def scale_by_lbfgs(
         \begin{cases}
           (\delta w_{k-1}^\top \delta u_{k-1}) /
           (\delta u_{k-1}^\top \delta u_{k-1})
-          & \text{if} \ \texttt{scale\_init\_hess} \\
+          & \text{if} \ \texttt{scale\_init\_precond} \\
           1 & \text{otherwise}
         \end{cases},
     \end{align*}
