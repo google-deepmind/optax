@@ -248,6 +248,26 @@ class DiceLossTest(parameterized.TestCase):
     loss_small = _segmentation.dice_loss(small_predictions, targets)
     self.assertTrue(jnp.isfinite(loss_small).all())
 
+  @parameterized.parameters(jnp.bool_, jnp.float16)
+  def test_binary_dice_large_half_precision_mask(self, target_dtype):
+    # Half of the image is foreground. Even the intersection (65,536)
+    # exceeds the largest finite float16 value.
+    targets = jnp.indices((1, 512, 512))[1] < 256
+
+    def loss(logits):
+      return _segmentation.binary_dice_loss(
+          logits, targets.astype(target_dtype), smooth=0.
+      ).sum()
+
+    logits = jnp.zeros(targets.shape, dtype=jnp.float16)
+    value, grad = jax.jit(jax.value_and_grad(loss))(logits)
+
+    self.assertEqual(value.dtype, jnp.float16)
+    self.assertEqual(value, 0.5)
+    self.assertTrue(jnp.all(jnp.isfinite(grad)))
+    self.assertLess(grad[0, 0, 0], 0.)
+    self.assertGreater(grad[0, -1, 0], 0.)
+
   def test_apply_softmax_flag(self):
     """Test apply_softmax flag functionality."""
     logits = jax.random.normal(self.key, (1, 8, 8, 3))
