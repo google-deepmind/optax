@@ -101,7 +101,6 @@ class SAMTest(parameterized.TestCase):
     test_utils.assert_trees_all_close(
         params, final_params, rtol=3e-2, atol=3e-2)
 
-
   @parameterized.product(
       base_opt_name=('sgd', 'adamw'),
       reset_state=(False, True),
@@ -138,7 +137,9 @@ class SAMTest(parameterized.TestCase):
       opaque_step = jax.jit(opaque_step)
     for _ in range(5):
       for _ in range(sync_period):
-        transparent_params, trans_state = trans_step(transparent_params, trans_state)
+        transparent_params, trans_state = trans_step(
+            transparent_params, trans_state
+        )
       opaque_params, opaque_state = opaque_step(opaque_params, opaque_state)
       test_utils.assert_trees_all_close(
           transparent_params, opaque_params, rtol=1e-5, atol=1e-6
