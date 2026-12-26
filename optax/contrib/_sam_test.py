@@ -101,6 +101,56 @@ class SAMTest(parameterized.TestCase):
     test_utils.assert_trees_all_close(
         params, final_params, rtol=3e-2, atol=3e-2)
 
+  @parameterized.product(
+      base_opt_name=('sgd', 'adamw'),
+      reset_state=(False, True),
+      sync_period=(1, 2, 3),
+      use_jit=(False, True),
+  )
+  def test_transparent_matches_opaque(
+      self, base_opt_name, reset_state, sync_period, use_jit
+  ):
+    params = {'a': jnp.array([1.5, -0.5]), 'b': jnp.array(2.)}
+    base_opt = getattr(alias, base_opt_name)(learning_rate=0.1)
+    adv_opt = alias.sgd(0.01, momentum=0.9)
+    transparent = _sam.sam(
+        base_opt, adv_opt, sync_period=sync_period, reset_state=reset_state
+    )
+    opaque = _sam.sam(
+        base_opt, adv_opt, sync_period=sync_period, reset_state=reset_state,
+        opaque_mode=True,
+    )
+    trans_state, opaque_state = transparent.init(params), opaque.init(params)
+    transparent_params = opaque_params = params
+    grad_fn = lambda p, _: jax.tree.map(lambda x: 0.5 * x + 0.2, p)
+
+    def trans_step(p, state):
+      updates, state = transparent.update(grad_fn(p, 0), state, p)
+      return update.apply_updates(p, updates), state
+
+    def opaque_step(p, state):
+      updates, state = opaque.update(grad_fn(p, 0), state, p, grad_fn=grad_fn)
+      return update.apply_updates(p, updates), state
+
+    if use_jit:
+      trans_step = jax.jit(trans_step)
+      opaque_step = jax.jit(opaque_step)
+    for _ in range(5):
+      for _ in range(sync_period):
+        transparent_params, trans_state = trans_step(
+            transparent_params, trans_state
+        )
+      opaque_params, opaque_state = opaque_step(opaque_params, opaque_state)
+      test_utils.assert_trees_all_close(
+          transparent_params, opaque_params, rtol=1e-5, atol=1e-6
+      )
+      test_utils.assert_trees_all_close(
+          trans_state.opt_state, opaque_state.opt_state, rtol=1e-5, atol=1e-6
+      )
+      test_utils.assert_trees_all_close(
+          trans_state.adv_state, opaque_state.adv_state, rtol=1e-5, atol=1e-6
+      )
+
 
 if __name__ == '__main__':
   absltest.main()
