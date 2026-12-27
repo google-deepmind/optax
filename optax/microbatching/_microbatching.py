@@ -585,7 +585,8 @@ def micro_vmap(
 
   Args:
     fun: Function to be mapped over additional axes.
-    in_axes: Array axis to map over.  See :func:`jax.vmap` for more details.
+    in_axes: Array axis to map over. An integer applies to all positional
+      arguments. See :func:`jax.vmap` for more details.
     out_axes: Unsupported by optax.vmap, must be set to 0.
     microbatch_size: The number of rows in the overall batch used in each
       microbatch. Smaller values reduces memory overhead, but require more
@@ -613,9 +614,6 @@ def micro_vmap(
   if out_axes != 0:
     raise NotImplementedError('out_axis != 0 is not currently supported')
 
-  if isinstance(in_axes, int):
-    in_axes = (in_axes,)
-
   # jax.named_call is used to aad a span in the profile trace for easier
   # identification of microbatching.
   @functools.partial(jax.named_call, name='micro_vmap_step')
@@ -630,21 +628,22 @@ def micro_vmap(
     temporary_accumulator = _canonicalize(accumulator, microbatch_size_)
     return temporary_accumulator.aggregate(output)
 
-  micro_vmap_fn = microbatch(
-      vmap_reduce_fn,
-      argnums=tuple(x[0] for x in enumerate(in_axes) if x[1] is not None),
-      argnames='kwargs',
-      microbatch_size=microbatch_size,
-      accumulator=accumulator,
-      in_axes=tuple(ax for ax in in_axes if ax is not None) + (0,),
-      num_real_microbatches=num_real_microbatches,
-  )
-
   sig = inspect.signature(fun)
 
   @functools.partial(jax.named_call, name=f'micro_vmap_size_{microbatch_size}')
   def wrapped_fn(*args, **kwargs):
     args, kwargs = _normalize_call(sig, args, kwargs)
+    # Only the call tells us how many positional arguments to microbatch.
+    axes = (in_axes,) * len(args) if isinstance(in_axes, int) else in_axes
+    micro_vmap_fn = microbatch(
+        vmap_reduce_fn,
+        argnums=tuple(i for i, ax in enumerate(axes) if ax is not None),
+        argnames='kwargs',
+        microbatch_size=microbatch_size,
+        accumulator=accumulator,
+        in_axes=tuple(ax for ax in axes if ax is not None) + (0,),
+        num_real_microbatches=num_real_microbatches,
+    )
     return micro_vmap_fn(*args, kwargs=kwargs)
 
   return wrapped_fn

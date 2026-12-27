@@ -285,6 +285,29 @@ class MicrobatchingTest(parameterized.TestCase):
     normal_vmap = jax.vmap(jnp.sum, in_axes=1)
     test_utils.assert_trees_all_close(normal_vmap(x), custom_vmap(x), atol=1e-6)
 
+  @parameterized.parameters(None, 2)
+  def test_vmap_default_axis_multiple_args(self, microbatch_size):
+    x = jnp.arange(12).reshape(4, 3)
+    y = jnp.arange(4)
+
+    def fun(x, y):
+      return x + y
+
+    mapped = microbatching.micro_vmap(fun, microbatch_size=microbatch_size)
+    test_utils.assert_trees_all_equal(jax.vmap(fun)(x, y), mapped(x, y))
+
+  def test_vmap_scalar_axis_optional_arg(self):
+    x = jnp.arange(12).reshape(3, 4)
+    y = jnp.arange(4)
+
+    def fun(x, y=0):
+      return x + y
+
+    mapped = microbatching.micro_vmap(fun, in_axes=-1, microbatch_size=2)
+    expected = jax.vmap(fun, in_axes=-1)
+    test_utils.assert_trees_all_equal(expected(x), mapped(x))
+    test_utils.assert_trees_all_equal(expected(x, y), mapped(x, y=y))
+
   def test_vmap_kwargs(self):
     x = jnp.arange(4 * 8).reshape(4, 8)
     y = jnp.ones(4 * 8).reshape(4, 8).astype(jnp.int32)
