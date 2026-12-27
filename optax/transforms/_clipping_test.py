@@ -64,6 +64,17 @@ class ClippingTest(absltest.TestCase):
       updates_step, _ = clipper.update(self.per_step_updates, None)
       test_utils.assert_trees_all_close(updates, updates_step)
 
+  def test_clip_by_block_rms_zero_updates_jacobian(self):
+    clipper = _clipping.clip_by_block_rms(0.5)
+    clip_vector = lambda x: clipper.update(x, None)[0]
+    for compile_fn in (lambda f: f, jax.jit):
+      for derivative in (jax.jacfwd, jax.jacrev):
+        with self.subTest(
+            compiled=compile_fn is jax.jit, derivative=derivative
+        ):
+          actual = compile_fn(derivative(clip_vector))(jnp.zeros(2))
+          np.testing.assert_array_equal(actual, jnp.eye(2))
+
   def test_clip_by_global_norm(self):
     updates = self.per_step_updates
     for i in range(1, STEPS + 1):
