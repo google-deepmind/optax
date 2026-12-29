@@ -120,14 +120,19 @@ def power_iteration(
     if v0 is None:
       if key is None:
         key = jax.random.PRNGKey(0)
-      # v0 is uniformly distributed in [-1, 1]
+      # Uniform sampling needs a real dtype even for a complex matrix.
       v0 = jax.random.uniform(
           key,
           shape=matrix.shape[-1:],  # pyrefly: ignore[missing-attribute]
-          dtype=matrix.dtype,  # pyrefly: ignore[missing-attribute]
+          dtype=jnp.finfo(jnp.result_type(matrix)).dtype,
           minval=-1.0,
           maxval=1.0,
       )
+
+    # Account for normalization before promoting with the matrix. Otherwise
+    # a float16 matrix can narrow an integer vector before we square it.
+    v0_dtype = jnp.result_type(v0, float)
+    v0 = jnp.asarray(v0, dtype=jnp.result_type(matrix, v0_dtype))
 
   v0 = _normalize_tree(v0)
 
