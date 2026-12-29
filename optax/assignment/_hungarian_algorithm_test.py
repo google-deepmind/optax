@@ -19,11 +19,22 @@ from absl.testing import parameterized
 import jax
 import jax.numpy as jnp
 import jax.random as jrd
+import numpy as np
 from optax import assignment
 import scipy
 
 
 class HungarianAlgorithmTest(parameterized.TestCase):
+
+  @parameterized.parameters(False, True)
+  def test_numpy_cost_matrix(self, transpose):
+    costs = np.array([[8, 2, 4], [1, 5, 3]], dtype=np.float32)
+    if transpose:
+      costs = costs.T
+
+    i, j = assignment.hungarian_algorithm(costs)
+
+    self.assertEqual(costs[i, j].sum(), 3)
 
   @parameterized.product(
       fn=[assignment.hungarian_algorithm, assignment.base_hungarian_algorithm],

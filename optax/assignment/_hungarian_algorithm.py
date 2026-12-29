@@ -501,6 +501,8 @@ def hungarian_algorithm(cost_matrix):
 
     return (u, v, parent), None
 
+  # The inner loop indexes the matrix with a traced row number.
+  cost_matrix = jnp.asarray(cost_matrix)
   if cost_matrix.shape[0] == 0 or cost_matrix.shape[1] == 0:
     return jnp.zeros(0, int), jnp.zeros(0, int)
 
