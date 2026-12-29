@@ -526,6 +526,24 @@ class WarmupCosineDecayTest(parameterized.TestCase):
         output, np.array([0.2, 0.16, 0.0, 0.0, 0.0]), rtol=1e-6, atol=1e-8
     )
 
+  def test_traced_peak_value(self):
+    def evaluate(peak):
+      schedule = _schedule.warmup_cosine_decay_schedule(
+          init_value=0.0,
+          peak_value=peak,
+          warmup_steps=2,
+          decay_steps=6,
+          end_value=0.1,
+      )
+      return schedule(jnp.array([0, 2, 4, 6]))
+
+    values = jax.jit(jax.vmap(evaluate))(jnp.array([0.0, 1.0]))
+    np.testing.assert_allclose(
+        values, [[0.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.55, 0.1]], rtol=1e-6
+    )
+    grad = jax.jit(jax.grad(lambda peak: evaluate(peak)[2]))(0.0)
+    self.assertTrue(jnp.isfinite(grad))
+
   def test_monotonicity_and_exponent_ordering(self):
     init, peak, end = 0.0, 1.0, 0.1
     warmup_steps, decay_steps = 5, 25
