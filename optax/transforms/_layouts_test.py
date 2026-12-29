@@ -22,12 +22,66 @@ from optax._src import alias
 from optax._src import test_utils
 from optax._src import update
 from optax.schedules import _schedule
+from optax.transforms import _clipping
 from optax.transforms import _combining
 from optax.transforms import _layouts
 from optax.transforms import _masking
 
 
 class LayoutsTest(parameterized.TestCase):
+
+  @parameterized.parameters(False, True)
+  def test_flatten_by_dtype_adamw(self, use_jit):
+    params = (
+        jnp.array([1.0, -2.0], jnp.bfloat16),
+        {'bias': jnp.array(3.0, jnp.float32)},
+        jnp.array([[4.0], [5.0]], jnp.bfloat16),
+    )
+    inner = alias.adamw(0.01)
+    tx = _layouts.flatten(inner, by_dtype=True)
+    init_fn = jax.jit(tx.init) if use_jit else tx.init
+    update_fn = jax.jit(tx.update) if use_jit else tx.update
+    state = init_fn(params)
+    reference = inner.init(params)
+
+    def state_bytes(s):
+      return sum(x.nbytes for x in jax.tree.leaves(s))
+
+    promoted = _layouts.flatten(inner).init(params)
+    self.assertGreater(state_bytes(promoted), state_bytes(reference))
+    self.assertEqual(state_bytes(state), state_bytes(reference))
+    self.assertEqual([m.shape for m in state.inner_state[0].mu], [(4,), (1,)])
+    for _ in range(3):
+      grads = jax.tree.map(jnp.sin, params)
+      actual, state = update_fn(grads, state, params)
+      expected, reference = inner.update(grads, reference, params)
+      test_utils.assert_trees_all_equal_dtypes(actual, expected)
+      test_utils.assert_trees_all_close(actual, expected, rtol=1e-5)
+      self.assertEqual(state_bytes(state), state_bytes(reference))
+      params = update.apply_updates(params, actual)
+
+  def test_flatten_by_dtype_clips_once_across_groups(self):
+    grads = (jnp.array([3.0], jnp.bfloat16), jnp.array(4.0, jnp.float32))
+    inner = _clipping.clip_by_global_norm(1.0)
+    tx = _layouts.flatten(inner, by_dtype=True)
+    actual, _ = jax.jit(tx.update)(grads, tx.init(grads))
+    expected, _ = inner.update(grads, inner.init(grads))
+    test_utils.assert_trees_all_equal(actual, expected)
+
+  def test_flatten_by_dtype_uses_initial_layout_for_wider_gradients(self):
+    params = (jnp.zeros(2, jnp.bfloat16), jnp.zeros(1, jnp.float32))
+    grads = (jnp.array([1.0, -2.0]), jnp.array([3.0]))
+    inner = alias.sgd(0.1, momentum=0.9)
+    tx = _layouts.flatten(inner, by_dtype=True)
+    actual, _ = jax.jit(tx.update)(grads, tx.init(params))
+    expected, _ = inner.update(grads, inner.init(params))
+    test_utils.assert_trees_all_equal(actual, expected)
+
+  def test_flatten_by_dtype_rejects_extra_leaves(self):
+    tx = _layouts.flatten(alias.sgd(0.1), by_dtype=True)
+    state = tx.init([jnp.ones(2)])
+    with self.assertRaisesRegex(ValueError, 'same number of leaves'):
+      tx.update([jnp.ones(2), jnp.ones(1)], state)
 
   def test_flatten(self):
     def init_params():
@@ -62,14 +116,17 @@ class LayoutsTest(parameterized.TestCase):
   @parameterized.product(
       params=({}, [], (None, {}), {'w': _masking.MaskedNode()}),
       use_jit=(False, True),
+      by_dtype=(False, True),
   )
-  def test_flatten_empty_tree(self, params, use_jit):
+  def test_flatten_empty_tree(self, params, use_jit, by_dtype):
     inner = alias.sgd(_schedule.linear_schedule(0.1, 0.0, 4), momentum=0.9)
-    tx = _layouts.flatten(inner)
+    tx = _layouts.flatten(inner, by_dtype=by_dtype)
     init_fn = jax.jit(tx.init) if use_jit else tx.init
     update_fn = jax.jit(tx.update) if use_jit else tx.update
     state = init_fn(params)
     flat_updates = jnp.zeros((0,))
+    if by_dtype:
+      flat_updates = (flat_updates,)
     expected_state = inner.init(flat_updates)
 
     for _ in range(3):
@@ -77,7 +134,9 @@ class LayoutsTest(parameterized.TestCase):
       _, expected_state = inner.update(flat_updates, expected_state)
       self.assertEqual(jax.tree.structure(updates), jax.tree.structure(params))
       self.assertEmpty(jax.tree.leaves(updates))
-      test_utils.assert_trees_all_equal(state, expected_state)
+      test_utils.assert_trees_all_equal(
+          state.inner_state if by_dtype else state, expected_state
+      )
 
   @parameterized.product(
       mask=({'w': False, 'b': False}, {'w': True, 'b': False}, True),
