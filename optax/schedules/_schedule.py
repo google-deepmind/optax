@@ -642,7 +642,14 @@ def warmup_cosine_decay_schedule(
     schedule
       A function that maps step counts to values
   """
-  alpha = 0.0 if peak_value == 0.0 else end_value / peak_value
+  zero_peak = peak_value == 0.0
+  if isinstance(peak_value, jax.Array):
+    # Guard the division itself so gradients stay finite at a zero peak.
+    alpha = jnp.where(zero_peak, 0.0, end_value) / jnp.where(
+        zero_peak, 1.0, peak_value
+    )
+  else:
+    alpha = 0.0 if zero_peak else end_value / peak_value
   schedules = [
       linear_schedule(
           init_value=init_value,
