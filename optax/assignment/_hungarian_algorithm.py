@@ -30,6 +30,9 @@ def _remove_integer_row_offsets(cost_matrix):
   # its minimum cannot change the optimum. Unsigned differences can represent
   # the full distance between the smallest and largest signed integers.
   uint = jax.dtypes.canonicalize_dtype(jnp.uint64)
+  # NumPy inputs can still be 64-bit when JAX defaults to 32 bits.
+  if cost_matrix.dtype.itemsize > uint.itemsize:
+    uint = jnp.dtype(jnp.uint64)
   minima = cost_matrix.min(axis=1, keepdims=True)
   reduced = cost_matrix.astype(uint) - minima.astype(uint)
 

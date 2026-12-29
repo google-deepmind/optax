@@ -19,6 +19,7 @@ from absl.testing import parameterized
 import jax
 import jax.numpy as jnp
 import jax.random as jrd
+import numpy as np
 from optax import assignment
 import scipy
 
@@ -98,6 +99,16 @@ class HungarianAlgorithmTest(parameterized.TestCase):
       costs = costs.T
     i, j = fn(costs)
     assert costs[i, j].sum() == 300_000_000
+
+  @parameterized.product(
+      fn=[assignment.hungarian_algorithm, assignment.base_hungarian_algorithm],
+      dtype=[np.int64, np.uint64],
+  )
+  def test_wide_numpy_integer_costs(self, fn, dtype):
+    # Narrowing the row differences to uint32 makes the diagonal look free.
+    costs = np.array([[2**32, 10, 0], [10, 2**32, 0]], dtype=dtype)
+    i, j = fn(costs)
+    self.assertEqual(costs[i, j].sum(), 10)
 
   @parameterized.product(
       fn=[assignment.hungarian_algorithm, assignment.base_hungarian_algorithm],
