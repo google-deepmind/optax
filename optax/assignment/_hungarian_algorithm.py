@@ -21,6 +21,33 @@ from jax import lax
 import jax.numpy as jnp
 
 
+def _remove_integer_row_offsets(cost_matrix):
+  """Remove common offsets before converting integer costs to floats."""
+  if not jnp.issubdtype(cost_matrix.dtype, jnp.integer):
+    return cost_matrix
+
+  # After transposition every row is matched exactly once, so subtracting
+  # its minimum cannot change the optimum. Unsigned differences can represent
+  # the full distance between the smallest and largest signed integers.
+  uint = jax.dtypes.canonicalize_dtype(jnp.uint64)
+  if cost_matrix.dtype.itemsize > uint.itemsize:
+    # NumPy can still compute 64-bit differences with JAX x64 disabled.
+    # For a wide JAX array, keep the original costs instead of narrowing.
+    if isinstance(cost_matrix, jax.Array):
+      return cost_matrix
+    uint = jnp.dtype(jnp.uint64)
+  minima = cost_matrix.min(axis=1, keepdims=True)
+  reduced = cost_matrix.astype(uint) - minima.astype(uint)
+
+  # Only translate if even the sum of row ranges fits the float significand.
+  # For widely spread costs, shifting can round away other small differences.
+  precision = jnp.finfo(jax.dtypes.canonicalize_dtype(float)).nmant + 1
+  limit = (1 << precision) // cost_matrix.shape[0]
+  return jnp.where(
+      reduced.max() <= limit, reduced.astype(float), cost_matrix.astype(float)
+  )
+
+
 def base_hungarian_algorithm(cost_matrix):
   r"""The Hungarian algorithm for the linear assignment problem.
 
@@ -112,7 +139,7 @@ def base_hungarian_algorithm(cost_matrix):
   if transpose:
     cost_matrix = cost_matrix.T
 
-  cost_matrix = cost_matrix.astype(float)
+  cost_matrix = _remove_integer_row_offsets(cost_matrix).astype(float)
   u = jnp.zeros(cost_matrix.shape[0], cost_matrix.dtype)
   v = jnp.zeros(cost_matrix.shape[1], cost_matrix.dtype)
 
@@ -509,6 +536,7 @@ def hungarian_algorithm(cost_matrix):
   if transpose:
     cost_matrix = cost_matrix.T
 
+  cost_matrix = _remove_integer_row_offsets(cost_matrix)
   rows, cols = cost_matrix.shape
 
   u = jnp.zeros(rows + 2)  # row potential

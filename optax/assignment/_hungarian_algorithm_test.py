@@ -19,6 +19,7 @@ from absl.testing import parameterized
 import jax
 import jax.numpy as jnp
 import jax.random as jrd
+import numpy as np
 from optax import assignment
 import scipy
 
@@ -85,6 +86,46 @@ class HungarianAlgorithmTest(parameterized.TestCase):
 
     with self.subTest('cost matches that obtained by scipy'):
       assert jnp.isclose(cost_optax, cost_scipy)
+
+  @parameterized.product(
+      fn=[assignment.hungarian_algorithm, assignment.base_hungarian_algorithm],
+      transpose=[False, True],
+  )
+  def test_integer_row_offsets(self, fn, transpose):
+    # Both offsets hide the unit differences when converted to float32.
+    costs = jnp.array([[1, 0, 3], [0, 1, 4]], dtype=jnp.int32)
+    costs += jnp.array([[100_000_000], [200_000_000]], dtype=jnp.int32)
+    if transpose:
+      costs = costs.T
+    i, j = fn(costs)
+    assert costs[i, j].sum() == 300_000_000
+
+  @parameterized.product(
+      fn=[assignment.hungarian_algorithm, assignment.base_hungarian_algorithm],
+      dtype=[np.int64, np.uint64],
+  )
+  def test_wide_integer_costs(self, fn, dtype):
+    # Narrowing the row differences to uint32 makes the diagonal look free.
+    costs = np.array([[2**32, 10, 0], [10, 2**32, 0]], dtype=dtype)
+    i, j = fn(costs)
+    self.assertEqual(costs[i, j].sum(), 10)
+
+    # A JAX array can outlive the precision setting used to create it.
+    self.addCleanup(jax.config.update, 'jax_enable_x64', jax.config.x64_enabled)
+    jax.config.update('jax_enable_x64', True)
+    device_costs = jnp.asarray(costs)
+    jax.config.update('jax_enable_x64', False)
+    i, j = fn(device_costs)
+    self.assertEqual(costs[i, j].sum(), 10)
+
+  @parameterized.product(
+      fn=[assignment.hungarian_algorithm, assignment.base_hungarian_algorithm],
+  )
+  def test_integer_costs_across_signed_range(self, fn):
+    limits = jnp.iinfo(jnp.int32)
+    costs = jnp.array([[limits.max, limits.min], [0, 0]], dtype=jnp.int32)
+    i, j = fn(costs)
+    assert costs[i, j].sum() == limits.min
 
   @parameterized.product(
       fn=[assignment.hungarian_algorithm, assignment.base_hungarian_algorithm],
