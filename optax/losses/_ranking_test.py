@@ -32,6 +32,14 @@ log = math.log
 
 class RankingLossesTest(parameterized.TestCase):
 
+  def test_large_finite_float16_logits(self):
+    # The gap between these finite scores exceeds the float16 range.
+    scores = jnp.array([40000., -40000.], dtype=jnp.float16)
+    labels = jnp.array([1., 0.], dtype=jnp.float16)
+    loss = _ranking.ranking_softmax_loss(scores, labels)
+    self.assertEqual(loss.dtype, scores.dtype)
+    np.testing.assert_allclose(loss, 0., atol=1e-6)
+
   @parameterized.parameters([
       {
           "loss_fn": _ranking.ranking_softmax_loss,
