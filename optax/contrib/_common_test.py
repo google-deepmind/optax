@@ -619,6 +619,20 @@ class ContribTest(parameterized.TestCase):
       expected = -(1 - momentum) * weight / (weight ** (1 / 3) + 1e-6)
       test_utils.assert_trees_all_close(params, jnp.array(expected), rtol=1e-6)
 
+  @parameterized.parameters(0.0, 1e-3)
+  def test_madgrad_first_update_with_nonzero_params(self, learning_rate):
+    # With equal gradients and no weight decay, the initial update is the
+    # same at every coordinate, even below the spacing of the parameters.
+    params = jnp.array([0.0, 1.5, -1.5], dtype=jnp.bfloat16)
+    opt = contrib.madgrad(learning_rate=learning_rate, momentum=0.9)
+    updates, _ = opt.update(jnp.ones_like(params), opt.init(params), params)
+
+    weight = learning_rate + 1e-6 if learning_rate else 0.0
+    expected = -0.1 * weight / (weight ** (1 / 3) + 1e-6)
+    test_utils.assert_trees_all_close(
+        updates.astype(jnp.float32), jnp.full(params.shape, expected), rtol=1e-2
+    )
+
 
 if __name__ == '__main__':
   absltest.main()

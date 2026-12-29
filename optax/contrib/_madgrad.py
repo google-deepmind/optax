@@ -113,20 +113,16 @@ def scale_by_madgrad(
         lambda g_sq: jnp.cbrt(g_sq) + eps, grad_sum_sq
     )
 
-    # z_{k+1} = x_0 - s_{k+1} / sigma_{k+1}
-    z = jax.tree.map(
-        lambda x0_val, s_val, sig: x0_val - s_val / sig, state.x0, s, sigma
+    # x_{k+1} - x_k = (1 - momentum) * (x_0 - x_k - s_{k+1} / sigma_{k+1}).
+    # Subtract the parameters first. Rounding the two momentum terms at
+    # parameter scale can swamp a small update or move a stationary parameter.
+    final_updates = jax.tree.map(
+        lambda x0, x, s_val, sig: (1 - momentum) * ((x0 - x) - s_val / sig),
+        state.x0,
+        params,
+        s,
+        sigma,
     )
-
-    # x_{k+1} = (1 - momentum) * z_{k+1} + momentum * x_k
-    x_new = jax.tree.map(
-        lambda z_val, x_k: (1 - momentum) * z_val + momentum * x_k,
-        z,
-        params
-    )
-
-    # Convert the new parameter state into an update (x_new - x_old).
-    final_updates = jax.tree.map(lambda n, o: n - o, x_new, params)
 
     new_state = MadgradState(
         # pyrefly: ignore[bad-argument-type]
