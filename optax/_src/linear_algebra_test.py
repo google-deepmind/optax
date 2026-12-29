@@ -116,6 +116,35 @@ class LinearAlgebraTest(parameterized.TestCase):
         decimal=3,
     )
 
+  @parameterized.parameters(
+      (jnp.float32, jnp.float16),
+      (jnp.complex64, jnp.float32),
+      (jnp.complex64, None),
+  )
+  def test_power_iteration_initial_vector_dtype(self, matrix_dtype, v0_dtype):
+    off_diagonal = 1j if matrix_dtype == jnp.complex64 else 1.0
+    matrix = jnp.array(
+        [[2, off_diagonal], [off_diagonal.conjugate(), 2]], dtype=matrix_dtype
+    )
+    v0 = None if v0_dtype is None else jnp.ones(2, dtype=v0_dtype)
+
+    value, vector = jax.jit(linear_algebra.power_iteration)(matrix, v0=v0)
+
+    self.assertEqual(vector.dtype, matrix.dtype)
+    np.testing.assert_allclose(value, 3.0, rtol=1e-5)
+    np.testing.assert_allclose(jnp.linalg.norm(vector), 1.0, rtol=1e-5)
+    np.testing.assert_allclose(matrix @ vector, value * vector, rtol=1e-5)
+
+  def test_power_iteration_integer_start_with_float16_matrix(self):
+    matrix = jnp.array([[2, 1], [1, 2]], dtype=jnp.float16)
+    v0 = jnp.array([300, 600], dtype=jnp.int32)
+
+    value, vector = jax.jit(linear_algebra.power_iteration)(matrix, v0=v0)
+
+    self.assertEqual(vector.dtype, jnp.asarray(1.0).dtype)
+    np.testing.assert_allclose(value, 3.0, rtol=1e-5)
+    np.testing.assert_allclose(jnp.linalg.norm(vector), 1.0, rtol=1e-5)
+
   def test_power_iteration_pytree(self, dim=6, tol=1e-3, num_iters=100):
     """Test power_iteration for matrix-vector products acting on pytrees."""
 
