@@ -88,6 +88,28 @@ class HungarianAlgorithmTest(parameterized.TestCase):
 
   @parameterized.product(
       fn=[assignment.hungarian_algorithm, assignment.base_hungarian_algorithm],
+      transpose=[False, True],
+  )
+  def test_integer_row_offsets(self, fn, transpose):
+    # Both offsets hide the unit differences when converted to float32.
+    costs = jnp.array([[1, 0, 3], [0, 1, 4]], dtype=jnp.int32)
+    costs += jnp.array([[100_000_000], [200_000_000]], dtype=jnp.int32)
+    if transpose:
+      costs = costs.T
+    i, j = fn(costs)
+    assert costs[i, j].sum() == 300_000_000
+
+  @parameterized.product(
+      fn=[assignment.hungarian_algorithm, assignment.base_hungarian_algorithm],
+  )
+  def test_integer_costs_across_signed_range(self, fn):
+    limits = jnp.iinfo(jnp.int32)
+    costs = jnp.array([[limits.max, limits.min], [0, 0]], dtype=jnp.int32)
+    i, j = fn(costs)
+    assert costs[i, j].sum() == limits.min
+
+  @parameterized.product(
+      fn=[assignment.hungarian_algorithm, assignment.base_hungarian_algorithm],
       k=[0, 1, 2, 4],
       n=[0, 1, 2, 4],
       m=[0, 1, 2, 4],
