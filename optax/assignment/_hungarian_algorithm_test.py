@@ -104,10 +104,18 @@ class HungarianAlgorithmTest(parameterized.TestCase):
       fn=[assignment.hungarian_algorithm, assignment.base_hungarian_algorithm],
       dtype=[np.int64, np.uint64],
   )
-  def test_wide_numpy_integer_costs(self, fn, dtype):
+  def test_wide_integer_costs(self, fn, dtype):
     # Narrowing the row differences to uint32 makes the diagonal look free.
     costs = np.array([[2**32, 10, 0], [10, 2**32, 0]], dtype=dtype)
     i, j = fn(costs)
+    self.assertEqual(costs[i, j].sum(), 10)
+
+    # A JAX array can outlive the precision setting used to create it.
+    self.addCleanup(jax.config.update, 'jax_enable_x64', jax.config.x64_enabled)
+    jax.config.update('jax_enable_x64', True)
+    device_costs = jnp.asarray(costs)
+    jax.config.update('jax_enable_x64', False)
+    i, j = fn(device_costs)
     self.assertEqual(costs[i, j].sum(), 10)
 
   @parameterized.product(
