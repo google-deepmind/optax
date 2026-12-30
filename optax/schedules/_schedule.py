@@ -659,6 +659,91 @@ def warmup_cosine_decay_schedule(
   return _join.join_schedules(schedules, [warmup_steps])
 
 
+def infinite_cosine_schedule(
+    peak_value: float,
+    constant_value: float,
+    warmup_steps: int,
+    cooldown_steps: int,
+    *,
+    anneal_start: Optional[int] = None,
+    anneal_steps: Optional[int] = None,
+    end_value: Optional[float] = None,
+) -> base.Schedule:
+  """Cosine cooldown to a constant learning rate for continual pretraining.
+
+  The learning rate rises linearly from zero to ``peak_value``, then falls
+  along a cosine curve to ``constant_value``. It stays there indefinitely.
+  To finish a run, set all three annealing arguments. This adds an exponential
+  decay without changing the schedule up to ``anneal_start``. Save a checkpoint
+  there to resume training later at the constant rate.
+
+  Args:
+    peak_value: Learning rate at the end of warmup.
+    constant_value: Positive plateau rate at most ``peak_value``.
+    warmup_steps: Number of warmup steps. Zero starts at ``peak_value``.
+    cooldown_steps: Positive duration of the cosine phase, excluding warmup.
+    anneal_start: Absolute step at which to start the final decay, at or
+      after ``warmup_steps + cooldown_steps``.
+    anneal_steps: Positive duration of the final decay.
+    end_value: Positive rate at most ``constant_value``, held from step
+      ``anneal_start + anneal_steps`` onwards.
+
+  Returns:
+    A function that maps step counts to learning rates.
+
+  Examples:
+    >>> schedule = optax.schedules.infinite_cosine_schedule(
+    ...     peak_value=1e-3, constant_value=2e-4,
+    ...     warmup_steps=100, cooldown_steps=400)
+    >>> print(f'{schedule(100):.4f} {schedule(500):.4f} {schedule(5000):.4f}')
+    0.0010 0.0002 0.0002
+
+  References:
+    Singh et al., `Beyond Cosine Decay: On the effectiveness of Infinite
+    Learning Rate Schedule for Continual Pre-training
+    <https://arxiv.org/abs/2503.02844>`_, 2025.
+  """
+  if warmup_steps < 0 or cooldown_steps <= 0:
+    raise ValueError('Expected warmup_steps >= 0 and cooldown_steps > 0.')
+  if not 0 < constant_value <= peak_value:
+    raise ValueError('Expected 0 < constant_value <= peak_value.')
+
+  cooldown_end = warmup_steps + cooldown_steps
+  training = warmup_cosine_decay_schedule(
+      init_value=0.0,
+      peak_value=peak_value,
+      warmup_steps=warmup_steps,
+      decay_steps=cooldown_end,
+      end_value=constant_value,
+  )
+  if anneal_start is None and anneal_steps is None and end_value is None:
+    return training
+  if anneal_start is None or anneal_steps is None or end_value is None:
+    raise ValueError('Set anneal_start, anneal_steps and end_value together.')
+  if anneal_start < cooldown_end or anneal_steps <= 0:
+    raise ValueError(
+        'Expected anneal_start >= warmup_steps + cooldown_steps and'
+        ' anneal_steps > 0.'
+    )
+  if not 0 < end_value <= constant_value:
+    raise ValueError('Expected 0 < end_value <= constant_value.')
+
+  anneal = exponential_decay(
+      init_value=constant_value,
+      transition_steps=anneal_steps,
+      decay_rate=end_value / constant_value,
+      end_value=end_value,
+  )
+
+  def schedule(count):
+    # Both branches of where are evaluated. A large negative exponent can
+    # overflow long before annealing starts.
+    elapsed = jnp.maximum(count, anneal_start) - anneal_start
+    return jnp.where(count < anneal_start, training(count), anneal(elapsed))
+
+  return schedule
+
+
 def warmup_exponential_decay_schedule(
     init_value: jax.typing.ArrayLike,
     peak_value: jax.typing.ArrayLike,
