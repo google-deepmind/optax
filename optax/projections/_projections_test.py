@@ -350,6 +350,83 @@ class ProjectionsTest(parameterized.TestCase):
     y_expected = x
     assert optax.tree.allclose(y_actual, y_expected)
 
+  @parameterized.product(
+      jit=[False, True],
+      dtype=[jnp.float32, jnp.float16, jnp.bfloat16],
+      values=[
+          [0.0, 0.0, 0.0],
+          [3.0, -4.0, 2.0],
+      ],
+  )
+  def test_projection_l2_sphere_zero_radius(self, jit, dtype, values):
+    x = jnp.asarray(values, dtype=dtype)
+    project = proj.projection_l2_sphere
+
+    if jit:
+      project = jax.jit(project)
+
+    actual = project(x, scale=jnp.asarray(0.0, dtype=dtype))
+
+    np.testing.assert_array_equal(actual, jnp.zeros_like(x))
+    self.assertEqual(actual.dtype, x.dtype)
+
+  @parameterized.product(
+      jit=[False, True],
+      values=[
+          [0.0, 0.0],
+          [3.0, -4.0],
+      ],
+  )
+  def test_projection_l2_sphere_zero_radius_grad(self, jit, values):
+    x = jnp.asarray(values)
+
+    for jacobian_fn in [jax.jacfwd, jax.jacrev]:
+      jacobian = jacobian_fn(
+          proj.projection_l2_sphere, argnums=0
+      )
+
+      if jit:
+        jacobian = jax.jit(jacobian)
+
+      actual = jacobian(x, jnp.asarray(0.0))
+
+      np.testing.assert_array_equal(actual, jnp.zeros((2, 2)))
+
+  @parameterized.parameters(False, True)
+  def test_projection_l2_sphere_zero_radius_scale_grad(self, jit):
+    x = jnp.array([3.0, 4.0])
+    scale = jnp.asarray(0.0)
+    expected = jnp.array([0.6, 0.8])
+
+    for jacobian_fn in [jax.jacfwd, jax.jacrev]:
+      jacobian = jacobian_fn(
+          proj.projection_l2_sphere, argnums=1
+      )
+
+      if jit:
+        jacobian = jax.jit(jacobian)
+
+      actual = jacobian(x, scale)
+
+      np.testing.assert_allclose(actual, expected, rtol=1e-6)
+
+  @parameterized.parameters(False, True)
+  def test_projection_l2_sphere_zero_radius_pytree(self, jit):
+    x = {
+        'weights': jnp.zeros((2, 3)),
+        'bias': jnp.zeros(3),
+    }
+
+    project = proj.projection_l2_sphere
+
+    if jit:
+      project = jax.jit(project)
+
+    actual = project(x, scale=0.0)
+    expected = jax.tree.map(jnp.zeros_like, x)
+
+    test_utils.assert_trees_all_equal(actual, expected)
+
 
 if __name__ == '__main__':
   absltest.main()
