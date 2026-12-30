@@ -155,8 +155,8 @@ def ranking_softmax_loss(
   # Subtracting the maximum can overflow float16 even for finite logits,
   # yielding 0 * -inf for an irrelevant item.
   output_dtype = jnp.result_type(logits, labels)
-  if logits.dtype == jnp.float16:
-    logits = logits.astype(jnp.float32)
+  if jnp.result_type(logits) == jnp.float16:
+    logits = jnp.asarray(logits, dtype=jnp.float32)
   logits_log_softmax = jax.nn.log_softmax(logits, axis=-1)
 
   # Computes per-element cross entropy.
