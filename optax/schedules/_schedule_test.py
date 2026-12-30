@@ -566,6 +566,77 @@ class WarmupCosineDecayTest(parameterized.TestCase):
           warmup_steps=10, decay_steps=10, end_value=0.0)
 
 
+class InfiniteCosineScheduleTest(parameterized.TestCase):
+
+  def test_open_ended(self):
+    schedule = _schedule.infinite_cosine_schedule(
+        peak_value=1.0, constant_value=0.2, warmup_steps=2, cooldown_steps=3
+    )
+    steps = jnp.array([0, 1, 2, 3, 4, 5, 6, 1_000_000])
+    np.testing.assert_allclose(
+        jax.jit(jax.vmap(schedule))(steps),
+        [0.0, 0.5, 1.0, 0.8, 0.4, 0.2, 0.2, 0.2],
+        rtol=1e-6,
+    )
+
+  def test_annealing_preserves_training_prefix(self):
+    kwargs = {
+        'peak_value': 1.0,
+        'constant_value': 0.4,
+        'warmup_steps': 0,
+        'cooldown_steps': 2,
+    }
+    train = _schedule.infinite_cosine_schedule(**kwargs)
+    finish = _schedule.infinite_cosine_schedule(
+        **kwargs, anneal_start=4, anneal_steps=2, end_value=0.1
+    )
+    steps = jnp.arange(8)
+    rates = jax.jit(jax.vmap(finish))(steps)
+    np.testing.assert_allclose(rates[:5], jax.vmap(train)(steps[:5]))
+    np.testing.assert_allclose(
+        rates, [1.0, 0.7, 0.4, 0.4, 0.4, 0.2, 0.1, 0.1], rtol=1e-6
+    )
+
+  def test_long_plateau_does_not_overflow_before_annealing(self):
+    schedule = _schedule.infinite_cosine_schedule(
+        peak_value=1.0,
+        constant_value=0.5,
+        warmup_steps=10,
+        cooldown_steps=90,
+        anneal_start=100_000,
+        anneal_steps=100,
+        end_value=0.005,
+    )
+    with jax.debug_infs(True):
+      np.testing.assert_allclose(schedule(100), 0.5)
+
+  @parameterized.parameters(
+      (-1, 2, None, None, None),
+      (1, 0, None, None, None),
+      (1, 2, 2, 1, 0.1),
+      (1, 2, 3, 0, 0.1),
+      (1, 2, 3, 1, None),
+      (1, 2, None, 1, 0.1),
+      (1, 2, 3, 1, 0.0),
+  )
+  def test_invalid_arguments(self, warmup, cooldown, start, steps, end):
+    with self.assertRaises(ValueError):
+      _schedule.infinite_cosine_schedule(
+          1.0,
+          0.2,
+          warmup,
+          cooldown,
+          anneal_start=start,
+          anneal_steps=steps,
+          end_value=end,
+      )
+
+  @parameterized.parameters(0.0, -0.1, 1.1)
+  def test_invalid_constant_value(self, value):
+    with self.assertRaisesRegex(ValueError, 'constant_value'):
+      _schedule.infinite_cosine_schedule(1.0, value, 1, 2)
+
+
 class SGDRTest(parameterized.TestCase):
 
   @parameterized.named_parameters(

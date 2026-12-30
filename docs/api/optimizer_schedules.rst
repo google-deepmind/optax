@@ -10,6 +10,7 @@ Optimizer Schedules
     cosine_decay_schedule
     cosine_onecycle_schedule
     exponential_decay
+    infinite_cosine_schedule
     join_schedules
     linear_onecycle_schedule
     linear_schedule

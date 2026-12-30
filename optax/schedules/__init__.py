@@ -28,6 +28,7 @@ from optax.schedules._schedule import constant_schedule
 from optax.schedules._schedule import cosine_decay_schedule
 from optax.schedules._schedule import cosine_onecycle_schedule
 from optax.schedules._schedule import exponential_decay
+from optax.schedules._schedule import infinite_cosine_schedule
 from optax.schedules._schedule import linear_onecycle_schedule
 from optax.schedules._schedule import linear_schedule
 from optax.schedules._schedule import piecewise_constant_schedule
