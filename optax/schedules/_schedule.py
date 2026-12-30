@@ -403,8 +403,9 @@ def _cosine_interpolate(
     end: jax.typing.ArrayLike,
     pct: jax.typing.ArrayLike):
   """Cosine interpolate between two values (smoother transitions)."""
-  # pyrefly: ignore[unsupported-operation]
-  return end + (start - end) / 2.0 * (jnp.cos(jnp.pi * pct) + 1)
+  # Subtracting the endpoints can round away a small starting value.
+  cosine = jnp.cos(jnp.pi * pct)
+  return start * (0.5 * (1 + cosine)) + end * (0.5 * (1 - cosine))
 
 
 def piecewise_interpolate_schedule(

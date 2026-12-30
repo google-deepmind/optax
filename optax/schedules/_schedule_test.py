@@ -635,6 +635,20 @@ class PiecewiseInterpolateTest(absltest.TestCase):
     ]
     np.testing.assert_allclose(generated_vals, expected_vals, atol=1e-3)
 
+  def test_cosine_preserves_small_initial_value(self):
+    for dtype in (jnp.float16, jnp.bfloat16):
+      with self.subTest(dtype=dtype):
+        # Both endpoints are exactly representable, but their difference
+        # rounds to the larger endpoint in low precision.
+        init_value = dtype(2**-14)
+        schedule = _schedule.piecewise_interpolate_schedule(
+            'cosine', init_value, {1000: 4096.0}
+        )
+        steps = jnp.array([0, 500, 1000])
+        actual = jax.jit(jax.vmap(schedule))(steps)
+        expected = [2**-14, (2**-14 + 0.25) / 2, 0.25]
+        np.testing.assert_allclose(actual, expected, rtol=1e-6)
+
   def test_empty_dict(self):
     schedule_fn = jax.jit(
         _schedule.piecewise_interpolate_schedule('linear', 13.0, {})
