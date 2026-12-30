@@ -161,8 +161,14 @@ def projection_simplex(tree: Any, scale: jax.typing.ArrayLike = 1) -> Any:
   zero_scale = jnp.asarray(scale) == 0
   safe_scale = jnp.where(zero_scale, 1, scale)
   safe_values = jnp.where(zero_scale, jnp.zeros_like(values), values)
-  new_values = scale * _projection_unit_simplex(safe_values / safe_scale)
-  return unravel_fn(jnp.asarray(new_values))
+  scaled_values = safe_values / safe_scale
+  # Keep support counts and cumulative sums at least float32. In float16,
+  # large support counts overflow before division, changing the projection.
+  compute_dtype = jnp.result_type(scaled_values.dtype, jnp.float32)
+  new_values = scale * _projection_unit_simplex(
+      scaled_values.astype(compute_dtype)
+  )
+  return unravel_fn(new_values.astype(scaled_values.dtype))
 
 
 def projection_l1_sphere(tree: Any, scale: jax.typing.ArrayLike = 1) -> Any:
