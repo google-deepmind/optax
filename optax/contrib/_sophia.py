@@ -152,31 +152,8 @@ def scale_by_sophia(
 
     grads = updates
 
-    # Sophia update
-    mu = optax.tree.update_moment(updates, state.mu, b1, 1)
-    mu_hat = optax.tree.bias_correction(mu, b1, count_inc)
-    updates = jax.tree.map(
-        lambda m, h: m / jnp.maximum(gamma * h, eps), mu_hat, state.nu
-    )
-    if clip_threshold is not None:
-      not_clipped = jax.tree.map(lambda u: jnp.abs(u) < clip_threshold, updates)
-      sum_not_clipped = optax.tree.sum(not_clipped)
-      if verbose:
-        win_rate = sum_not_clipped / optax.tree.size(updates)
-        jax.lax.cond(
-            # pyrefly: ignore[unsupported-operation]
-            count_inc % print_win_rate_every_n_steps == 0,
-            lambda: jax.debug.print("Sophia optimizer win rate: {}", win_rate),
-            lambda: None,
-        )
-
-      updates = jax.tree.map(
-          # pyrefly: ignore[unsupported-operation]
-          lambda u: jnp.clip(u, -clip_threshold, clip_threshold),
-          updates,
-      )
-
-    # Hessian diagonal update
+    # Hessian diagonal update (computed before parameter update per Algorithm 3
+    # of Liu et al., 2023 so step 0 and every update_interval step use fresh nu)
     def update_hessian_diag(hess_fn_state, nu):
       hessian_diag, hess_fn_state = hessian_diagonal_fn.update(
           grads, hess_fn_state, params=params, **hess_fn_kwargs
@@ -194,6 +171,36 @@ def scale_by_sophia(
         state.hessian_fn_state,
         state.nu,
     )
+
+    # Sophia update
+    mu = optax.tree.update_moment(updates, state.mu, b1, 1)
+    mu_hat = optax.tree.bias_correction(mu, b1, count_inc)
+    updates = jax.tree.map(
+        lambda m, h: m / jnp.maximum(gamma * h, eps), mu_hat, nu
+    )
+    if clip_threshold is not None:
+      not_clipped = jax.tree.map(lambda u: jnp.abs(u) < clip_threshold, updates)
+      sum_not_clipped = optax.tree.sum(not_clipped)
+      if verbose:
+        win_rate = sum_not_clipped / optax.tree.size(updates)
+        should_print = jnp.logical_and(
+            jnp.greater(print_win_rate_every_n_steps, 0),
+            # pyrefly: ignore[unsupported-operation]
+            jnp.equal(
+                count_inc % jnp.maximum(print_win_rate_every_n_steps, 1), 0
+            ),
+        )
+        jax.lax.cond(
+            should_print,
+            lambda: jax.debug.print("Sophia optimizer win rate: {}", win_rate),
+            lambda: None,
+        )
+
+      updates = jax.tree.map(
+          # pyrefly: ignore[unsupported-operation]
+          lambda u: jnp.clip(u, -clip_threshold, clip_threshold),
+          updates,
+      )
 
     # Cast momentum back to mu_dtype
     mu = optax.tree.cast(mu, mu_dtype)
