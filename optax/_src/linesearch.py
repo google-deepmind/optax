@@ -429,8 +429,8 @@ def scale_by_backtracking_linesearch(
           # pyrefly: ignore[unsupported-operation]
           search_state.decrease_error > atol,
           "INFO: optax.scale_by_backtracking_linesearch:\n"
-          "Backtracking linesearch failed to find a stepsize ensuring sufficent"
-          " decrease.\n"
+          "Backtracking linesearch failed to find a stepsize ensuring"
+          " sufficient decrease.\n"
           "Value at current params: {value},\n"
           "Slope along update direction: {slope}\n"
           "Stepsize: {stepsize}\n"
