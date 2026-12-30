@@ -18,6 +18,7 @@ from absl.testing import absltest
 from absl.testing import parameterized
 import jax
 import jax.numpy as jnp
+from optax import schedules
 from optax._src import test_utils
 from optax.contrib import _reduce_on_plateau
 
@@ -259,6 +260,138 @@ class ReduceLROnPlateauTest(parameterized.TestCase):
 
     # Check that the best value was tracked across the stream
     test_utils.assert_trees_all_close(best_value, 3.0)
+
+  @parameterized.product(
+      enable_x64=[False, True],
+      dtype=[jnp.bfloat16, jnp.float16, jnp.float32],
+  )
+  def test_traced_hyperparameters(self, enable_x64, dtype):
+    """Test traced factor, rtol, atol, and min_scale under jax.jit."""
+    jax.config.update('jax_enable_x64', enable_x64)
+    updates = {'params': jnp.array(1.0, dtype=dtype)}
+
+    @jax.jit
+    def run_steps(factor, rtol, atol, min_scale):
+      transform = _reduce_on_plateau.reduce_on_plateau(
+          factor=factor,
+          patience=1,
+          rtol=rtol,
+          atol=atol,
+          cooldown=1,
+          accumulation_size=1,
+          min_scale=min_scale,
+      )
+      state = transform.init(updates)
+      _, state = transform.update(updates, state, value=jnp.asarray(1.0))
+      out_updates, state = transform.update(
+          updates, state, value=jnp.asarray(1.0)
+      )
+      _, cooldown_state = transform.update(
+          updates, state, value=jnp.asarray(1.0)
+      )
+      return out_updates, state, cooldown_state
+
+    out_updates, state, cooldown_state = run_steps(
+        jnp.asarray(0.5),
+        jnp.asarray(1e-3),
+        jnp.asarray(0.0),
+        jnp.asarray(0.1),
+    )
+    self.assertEqual(state.scale.dtype, dtype)
+    self.assertEqual(cooldown_state.scale.dtype, dtype)
+    self.assertEqual(out_updates['params'].dtype, dtype)
+    test_utils.assert_trees_all_close(
+        state.scale, jnp.asarray(0.5, dtype=dtype), atol=1e-2
+    )
+    test_utils.assert_trees_all_close(state.cooldown_count, 1)
+    test_utils.assert_trees_all_close(cooldown_state.cooldown_count, 0)
+
+  @parameterized.parameters(jnp.bfloat16, jnp.float32)
+  def test_inject_hyperparams_under_jit(self, dtype):
+    """Test reduce_on_plateau with inject_hyperparams under jax.jit."""
+    updates = {'params': jnp.array(1.0, dtype=dtype)}
+    transform = schedules.inject_hyperparams(
+        _reduce_on_plateau.reduce_on_plateau
+    )(
+        factor=0.5,
+        patience=1,
+        rtol=1e-4,
+        atol=0.0,
+        cooldown=1,
+        accumulation_size=1,
+        min_scale=0.1,
+    )
+    init_fn = jax.jit(transform.init)
+    update_fn = jax.jit(transform.update)
+
+    state = init_fn(updates)
+    _, state = update_fn(updates, state, value=jnp.asarray(1.0))
+    out_updates, state = update_fn(updates, state, value=jnp.asarray(1.0))
+    self.assertEqual(state.inner_state.scale.dtype, dtype)
+    self.assertEqual(out_updates['params'].dtype, dtype)
+    test_utils.assert_trees_all_close(
+        state.inner_state.scale, jnp.asarray(0.5, dtype=dtype), atol=1e-2
+    )
+
+  def test_grad_and_vmap_over_factor(self):
+    """Test differentiating and vmapping through factor."""
+    updates = {'params': jnp.ones((2,), dtype=jnp.float32)}
+
+    def scale_after_plateau(factor):
+      transform = _reduce_on_plateau.reduce_on_plateau(
+          factor=factor, patience=0, rtol=1e-4, atol=0.0
+      )
+      state = transform.init(updates)
+      _, state = transform.update(updates, state, value=jnp.asarray(2.0))
+      out_updates, state = transform.update(
+          updates, state, value=jnp.asarray(2.0)
+      )
+      return jnp.sum(out_updates['params']), state.scale
+
+    grad_factor = jax.grad(lambda f: scale_after_plateau(f)[0])(
+        jnp.asarray(0.5)
+    )
+    test_utils.assert_trees_all_close(grad_factor, 2.0)
+
+    factors = jnp.asarray([0.1, 0.5, 0.8])
+    _, scales = jax.vmap(scale_after_plateau)(factors)
+    test_utils.assert_trees_all_close(scales, factors)
+
+  def test_concrete_validation_still_runs_with_other_traced_args(self):
+    """Test concrete invalid args raise ValueError alongside traced args."""
+
+    @jax.jit
+    def bad_factor(rtol):
+      return _reduce_on_plateau.reduce_on_plateau(factor=1.0, rtol=rtol)
+
+    @jax.jit
+    def bad_rtol(factor):
+      return _reduce_on_plateau.reduce_on_plateau(factor=factor, rtol=-0.1)
+
+    @jax.jit
+    def bad_atol(factor):
+      return _reduce_on_plateau.reduce_on_plateau(factor=factor, atol=-0.1)
+
+    @jax.jit
+    def bad_rtol_upper(factor):
+      return _reduce_on_plateau.reduce_on_plateau(factor=factor, rtol=1.5)
+
+    @jax.jit
+    def both_zero_tols(factor):
+      return _reduce_on_plateau.reduce_on_plateau(
+          factor=factor, rtol=0.0, atol=0.0
+      )
+
+    with self.assertRaisesRegex(ValueError, 'Factor must be in the range'):
+      bad_factor(jnp.asarray(1e-3))
+    with self.assertRaisesRegex(ValueError, 'non-negative'):
+      bad_rtol(jnp.asarray(0.5))
+    with self.assertRaisesRegex(ValueError, 'non-negative'):
+      bad_atol(jnp.asarray(0.5))
+    with self.assertRaisesRegex(ValueError, 'less than or equal to 1.0'):
+      bad_rtol_upper(jnp.asarray(0.5))
+    with self.assertRaisesRegex(ValueError, 'At least one of rtol or atol'):
+      both_zero_tols(jnp.asarray(0.5))
 
 
 if __name__ == '__main__':
