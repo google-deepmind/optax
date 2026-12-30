@@ -350,6 +350,202 @@ class ProjectionsTest(parameterized.TestCase):
     y_expected = x
     assert optax.tree.allclose(y_actual, y_expected)
 
+  @parameterized.product(
+      project_fn=[proj.projection_hyperplane, proj.projection_halfspace],
+      dtype=[jnp.float16, jnp.bfloat16, jnp.float32],
+      jit=[False, True],
+  )
+  def test_projection_hyperplane_halfspace_scale_invariance(
+      self, project_fn, dtype, jit
+  ):
+    x = jnp.array([2.0, 3.0], dtype=dtype)
+    expected = jnp.array([1.0, 3.0], dtype=dtype)
+    fn = jax.jit(project_fn) if jit else project_fn
+    scales = (1e-3, 1.0, 300.0, 1000.0)
+    if dtype == jnp.float16:
+      scales = (1e-6, *scales, 6e4)
+    else:
+      scales = (1e-37, 1e-20, *scales, 1e20, 1e38)
+
+    for k in scales:
+      a = jnp.array([k, 0.0], dtype=dtype)
+      b = jnp.asarray(k, dtype=dtype)
+      y = fn(x, a, b)
+      self.assertEqual(y.dtype, dtype)
+      self.assertTrue(jnp.all(jnp.isfinite(y)))
+      np.testing.assert_allclose(y, expected, atol=1e-2, rtol=1e-2)
+
+  @parameterized.product(
+      project_fn=[proj.projection_hyperplane, proj.projection_halfspace],
+      jit=[False, True],
+  )
+  def test_projection_hyperplane_halfspace_float64_scale_invariance(
+      self, project_fn, jit
+  ):
+    with jax.enable_x64():
+      x = jnp.array([2.0, 3.0], dtype=jnp.float64)
+      expected = jnp.array([1.0, 3.0], dtype=jnp.float64)
+      fn = jax.jit(project_fn) if jit else project_fn
+      for k in (1e-307, 1e-200, 1.0, 1e200, 1e308):
+        a = jnp.array([k, 0.0], dtype=jnp.float64)
+        b = jnp.float64(k)
+        y = fn(x, a, b)
+        self.assertEqual(y.dtype, jnp.float64)
+        self.assertTrue(jnp.all(jnp.isfinite(y)))
+        np.testing.assert_allclose(y, expected, atol=1e-12, rtol=1e-12)
+
+  @parameterized.parameters(
+      proj.projection_hyperplane, proj.projection_halfspace
+  )
+  def test_projection_hyperplane_halfspace_float16_large_vector(
+      self, project_fn
+  ):
+    # Length 70_000 exceeds float16 max (65_504), so unpromoted <a, a> overflows
+    # even when ||a||_inf == 1.
+    n = 70_000
+    x = jnp.full((n,), 2.0, dtype=jnp.float16)
+    a = jnp.ones((n,), dtype=jnp.float16)
+    b = jnp.float16(0.0)
+    y = jax.jit(project_fn)(x, a, b)
+    self.assertEqual(y.dtype, jnp.float16)
+    self.assertTrue(jnp.all(jnp.isfinite(y)))
+    np.testing.assert_allclose(y, jnp.zeros_like(x), atol=1e-2)
+
+  @parameterized.parameters(
+      proj.projection_hyperplane, proj.projection_halfspace
+  )
+  def test_projection_hyperplane_halfspace_pytree_and_grad(self, project_fn):
+    x = {'w': jnp.array([2.0, 3.0], dtype=jnp.float32), 'b': jnp.float32(1.0)}
+    a_unit = {
+        'w': jnp.array([1.0, 1.0], dtype=jnp.float32),
+        'b': jnp.float32(0.0),
+    }
+    b_unit = jnp.float32(1.0)
+    scale = jnp.float32(1e20)
+    a_scaled = optax.tree.scale(scale, a_unit)
+    b_scaled = b_unit * scale
+
+    y_unit = project_fn(x, a_unit, b_unit)
+    y_scaled = project_fn(x, a_scaled, b_scaled)
+    test_utils.assert_trees_all_close(y_scaled, y_unit, atol=1e-5, rtol=1e-5)
+
+    # Derivatives w.r.t. x, a, and b must match analytical rescaling.
+    loss = lambda x_, a_, b_: optax.tree.sum(project_fn(x_, a_, b_))
+    gx_u, ga_u, gb_u = jax.grad(loss, argnums=(0, 1, 2))(x, a_unit, b_unit)
+    gx_s, ga_s, gb_s = jax.grad(loss, argnums=(0, 1, 2))(x, a_scaled, b_scaled)
+    test_utils.assert_trees_all_close(gx_s, gx_u, atol=1e-5, rtol=1e-5)
+    test_utils.assert_trees_all_close(
+        optax.tree.scale(scale, ga_s), ga_u, atol=1e-5, rtol=1e-5
+    )
+    np.testing.assert_allclose(gb_s * scale, gb_u, atol=1e-5, rtol=1e-5)
+
+    hess_w = jax.hessian(
+        lambda w_: loss(x, {'w': w_, 'b': jnp.float32(0.0)}, b_scaled)
+    )(a_scaled['w'])
+    self.assertTrue(jnp.all(jnp.isfinite(hess_w)))
+
+  def test_projection_halfspace_feasible_extremes_and_derivatives(self):
+    loss = lambda x_, a_, b_: jnp.sum(proj.projection_halfspace(x_, a_, b_))
+
+    with self.subTest('large feasible x does not overflow numerator'):
+      x = jnp.array([2e38, 2e38], dtype=jnp.float32)
+      a = jnp.array([1e-20, 1e-20], dtype=jnp.float32)
+      b = jnp.float32(1e20)
+      np.testing.assert_array_equal(proj.projection_halfspace(x, a, b), x)
+      gx, ga, gb = jax.grad(loss, argnums=(0, 1, 2))(x, a, b)
+      np.testing.assert_array_equal(gx, jnp.ones_like(x))
+      np.testing.assert_array_equal(ga, jnp.zeros_like(a))
+      np.testing.assert_array_equal(gb, jnp.float32(0.0))
+
+    with self.subTest('interior feasible with large b / ||a||_inf'):
+      x = jnp.array([0.0, 0.0], dtype=jnp.float32)
+      for a_val, b_val in ((1e-20, 1e20), (1e-37, 100.0), (1.0, jnp.inf)):
+        a = jnp.array([a_val, 0.0], dtype=jnp.float32)
+        b = jnp.float32(b_val)
+        np.testing.assert_array_equal(proj.projection_halfspace(x, a, b), x)
+        gx, ga, gb = jax.grad(loss, argnums=(0, 1, 2))(x, a, b)
+        np.testing.assert_array_equal(gx, jnp.ones_like(x))
+        np.testing.assert_array_equal(ga, jnp.zeros_like(a))
+        np.testing.assert_array_equal(gb, jnp.float32(0.0))
+        hess_a = jax.hessian(lambda a_, b_=b: loss(x, a_, b_))(a)
+        np.testing.assert_array_equal(hess_a, jnp.zeros((2, 2)))
+
+    with self.subTest('unconstrained large leaf keeps constrained leaf exact'):
+      x_tree = {
+          'c': jnp.array([2e-30], dtype=jnp.float32),
+          'u': jnp.array([3e38], dtype=jnp.float32),
+      }
+      a_tree = {
+          'c': jnp.array([1.0], dtype=jnp.float32),
+          'u': jnp.array([0.0], dtype=jnp.float32),
+      }
+      for fn in (proj.projection_hyperplane, proj.projection_halfspace):
+        y_tree = fn(x_tree, a_tree, jnp.float32(0.0))
+        np.testing.assert_array_equal(
+            y_tree['c'], jnp.array([0.0], dtype=jnp.float32)
+        )
+        np.testing.assert_array_equal(y_tree['u'], x_tree['u'])
+        y_vec = fn(
+            jnp.array([0.0, 3e38], dtype=jnp.float32),
+            jnp.array([1.0, 0.0], dtype=jnp.float32),
+            jnp.float32(-1e-30),
+        )
+        np.testing.assert_array_equal(
+            y_vec, jnp.array([-1e-30, 3e38], dtype=jnp.float32)
+        )
+
+    with self.subTest('nan propagation and complex rejection in halfspace'):
+      x = jnp.array([2.0, 3.0], dtype=jnp.float32)
+      a = jnp.array([1.0, 0.0], dtype=jnp.float32)
+      self.assertTrue(
+          jnp.all(
+              jnp.isnan(proj.projection_halfspace(x, a, jnp.float32(jnp.nan)))
+          )
+      )
+      y_nan_a = proj.projection_halfspace(
+          {'w1': jnp.array([2.0]), 'w2': jnp.array([3.0])},
+          {'w1': jnp.array([1.0]), 'w2': jnp.array([jnp.nan])},
+          1.0,
+      )
+      self.assertTrue(jnp.all(jnp.isnan(y_nan_a['w1'])))
+      self.assertTrue(jnp.all(jnp.isnan(y_nan_a['w2'])))
+      with self.assertRaises(ValueError):
+        proj.projection_halfspace(
+            jnp.array([1.0 + 1.0j]), jnp.array([1.0 + 0.0j]), 0.0
+        )
+
+    with self.subTest('zero normal halfspace'):
+      x = jnp.array([2.0, 3.0], dtype=jnp.float32)
+      a = jnp.zeros(2, dtype=jnp.float32)
+      np.testing.assert_array_equal(
+          proj.projection_halfspace(x, a, jnp.float32(1.0)), x
+      )
+      np.testing.assert_array_equal(
+          proj.projection_halfspace(x, a, jnp.float32(0.0)), x
+      )
+      gx, ga, gb = jax.grad(loss, argnums=(0, 1, 2))(x, a, jnp.float32(1.0))
+      np.testing.assert_array_equal(gx, jnp.ones_like(x))
+      np.testing.assert_array_equal(ga, jnp.zeros_like(a))
+      np.testing.assert_array_equal(gb, jnp.float32(0.0))
+      self.assertTrue(
+          jnp.all(jnp.isnan(proj.projection_halfspace(x, a, jnp.float32(-1.0))))
+      )
+
+  @parameterized.parameters(
+      proj.projection_hyperplane, proj.projection_halfspace
+  )
+  def test_projection_hyperplane_halfspace_empty_and_mismatched_pytrees(
+      self, project_fn
+  ):
+    self.assertEqual(project_fn({}, {}, 0.0), {})
+    self.assertEqual(jax.jit(project_fn)({}, {}, 0.0), {})
+    empty_arr = jnp.zeros((0,), dtype=jnp.float16)
+    y_empty = project_fn(empty_arr, empty_arr, jnp.float16(0.0))
+    self.assertEqual(y_empty.shape, (0,))
+    self.assertEqual(y_empty.dtype, jnp.float16)
+    with self.assertRaises(ValueError):
+      project_fn({}, {'w': jnp.ones(1)}, 0.0)
+
 
 if __name__ == '__main__':
   absltest.main()
