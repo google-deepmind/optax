@@ -427,5 +427,6 @@ class ProjectionsTest(parameterized.TestCase):
 
     test_utils.assert_trees_all_equal(actual, expected)
 
+
 if __name__ == '__main__':
   absltest.main()
