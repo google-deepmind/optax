@@ -152,11 +152,15 @@ def ranking_softmax_loss(
   if weights is not None:
     labels *= weights
 
-  # Scales labels and logits to match the cross entropy loss.
+  # Subtracting the maximum can overflow float16 even for finite logits,
+  # yielding 0 * -inf for an irrelevant item.
+  output_dtype = jnp.result_type(logits, labels)
+  if jnp.result_type(logits) == jnp.float16:
+    logits = jnp.asarray(logits, dtype=jnp.float32)
   logits_log_softmax = jax.nn.log_softmax(logits, axis=-1)
 
   # Computes per-element cross entropy.
-  softmax_cross_entropy = labels * logits_log_softmax
+  softmax_cross_entropy = (labels * logits_log_softmax).astype(output_dtype)
 
   # Reduces softmax cross-entropy loss.
   loss = -jnp.sum(softmax_cross_entropy, axis=-1, where=where)
