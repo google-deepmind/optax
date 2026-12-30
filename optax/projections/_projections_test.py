@@ -138,6 +138,39 @@ class ProjectionsTest(parameterized.TestCase):
         actual.dtype, proj.projection_simplex(x, positive_scale).dtype
     )
 
+  @parameterized.parameters(jnp.float16, jnp.bfloat16, jnp.float32)
+  def test_projection_preserves_input_dtype(self, dtype):
+    x = jnp.array([0.3, 0.4, 0.5], dtype=dtype)
+    self.assertEqual(proj.projection_l1_ball(x, 1.0).dtype, dtype)
+    self.assertEqual(proj.projection_l1_sphere(x, 1.0).dtype, dtype)
+    self.assertEqual(proj.projection_simplex(x, 1.0).dtype, dtype)
+
+  @parameterized.product(
+      dtype=[jnp.float16, jnp.bfloat16, jnp.float32],
+      jit=[False, True],
+      size=[65536, 131072, 262144],
+  )
+  def test_projection_simplex_large_support(self, dtype, jit, size):
+    x = jnp.zeros(size, dtype=dtype)
+    project = (
+        jax.jit(proj.projection_simplex) if jit else proj.projection_simplex
+    )
+    actual = project(x)
+    self.assertEqual(actual.dtype, dtype)
+    np.testing.assert_array_equal(actual, jnp.full_like(x, 1.0 / size))
+    self.assertEqual(float(actual.sum(dtype=jnp.float32)), 1.0)
+
+  @parameterized.parameters(False, True)
+  def test_projection_simplex_large_support_jvp(self, jit):
+    x = jnp.zeros(131072, dtype=jnp.float16)
+    tangent = jnp.ones_like(x)
+    project = (
+        jax.jit(proj.projection_simplex) if jit else proj.projection_simplex
+    )
+    _, actual = jax.jvp(project, (x,), (tangent,))
+    self.assertEqual(actual.dtype, x.dtype)
+    np.testing.assert_array_equal(actual, jnp.zeros_like(x))
+
   @parameterized.product(jit=[False, True], large=[False, True])
   def test_projection_simplex_zero_scale_derivatives(self, jit, large):
     value = jnp.finfo(jnp.float32).max if large else 2.0
