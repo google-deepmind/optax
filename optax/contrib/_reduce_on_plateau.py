@@ -41,10 +41,10 @@ class ReduceLROnPlateauState(NamedTuple):
 
 
 def reduce_on_plateau(
-    factor: float = 0.1,
+    factor: jax.typing.ArrayLike = 0.1,
     patience: jax.typing.ArrayLike = 10,
-    rtol: float = 1e-4,
-    atol: float = 0.0,
+    rtol: jax.typing.ArrayLike = 1e-4,
+    atol: jax.typing.ArrayLike = 0.0,
     cooldown: jax.typing.ArrayLike = 0,
     accumulation_size: jax.typing.ArrayLike = 1,
     min_scale: jax.typing.ArrayLike = 0.0,
@@ -77,22 +77,26 @@ def reduce_on_plateau(
   .. seealso::
     * :doc:`../../_collections/examples/contrib/reduce_on_plateau` example.
   """
-  if factor <= 0.0 or factor >= 1.0:
+  factor_is_tracer = isinstance(factor, jax.core.Tracer)
+  rtol_is_tracer = isinstance(rtol, jax.core.Tracer)
+  atol_is_tracer = isinstance(atol, jax.core.Tracer)
+
+  if not factor_is_tracer and (factor <= 0.0 or factor >= 1.0):
     raise ValueError(
         f"Factor must be in the range (0, 1), got factor = {factor}."
     )
 
-  if rtol < 0.0 or atol < 0.0:
+  if (not rtol_is_tracer and rtol < 0.0) or (not atol_is_tracer and atol < 0.0):
     raise ValueError(
         "Both rtol and atol must be non-negative, got "
         f"rtol = {rtol} and atol = {atol}."
     )
-  if rtol == 0.0 and atol == 0.0:
+  if not rtol_is_tracer and not atol_is_tracer and rtol == 0.0 and atol == 0.0:
     raise ValueError(
         "At least one of rtol or atol must be positive, got "
         f"rtol = {rtol} and atol = {atol}."
     )
-  if rtol > 1.0:
+  if not rtol_is_tracer and rtol > 1.0:
     raise ValueError(
         f"rtol must be less than or equal to 1.0, got rtol = {rtol}."
     )
@@ -145,7 +149,7 @@ def reduce_on_plateau(
               state.scale,
           ),
           min_scale,
-      )
+      ).astype(state.scale.dtype)
       new_cooldown_count = jnp.where(has_plateaued, cooldown, 0).astype(
           jnp.int32
       )
