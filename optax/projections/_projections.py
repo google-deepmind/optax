@@ -320,6 +320,95 @@ def projection_vector(x: Any, a: Any) -> Any:
   return optax.tree.scale(scalar, a)
 
 
+def _project_hyperplane_or_halfspace(
+    x: Any, a: Any, b: jax.typing.ArrayLike, *, halfspace: bool
+) -> Any:
+  """Projects ``x`` onto ``<a, y> = b`` or ``<a, y> <= b``."""
+  jax.tree.map(lambda xi, ai: None, x, a)
+  x_leaves = jax.tree.leaves(x)
+  if not x_leaves:
+    return x
+  a_leaves = jax.tree.leaves(a)
+  out_dtype = jnp.result_type(*x_leaves, *a_leaves, b, 1.0)
+  acc_dtype = jnp.promote_types(out_dtype, jnp.float32)
+  if halfspace and jnp.issubdtype(acc_dtype, jnp.complexfloating):
+    raise ValueError('projection_halfspace does not support complex inputs.')
+  real_dtype = jnp.finfo(acc_dtype).dtype
+
+  x_acc = jax.tree.map(lambda leaf: jnp.asarray(leaf, dtype=acc_dtype), x)
+  a_acc = jax.tree.map(lambda leaf: jnp.asarray(leaf, dtype=acc_dtype), a)
+  b_acc = jnp.asarray(b, dtype=acc_dtype)
+
+  # Rescale (a, b) by a clamped power-of-2 normal multiplier near 1 / ||a||_inf
+  # so <a, a> cannot overflow or underflow and XLA never flushes 1 / scale to
+  # zero. Stopping gradients through the discrete exponent shift preserves
+  # exact derivatives of all orders.
+  max_shift = jnp.finfo(real_dtype).maxexp - 4
+  one = jnp.ones((), dtype=real_dtype)
+  zero = jnp.zeros((), dtype=acc_dtype)
+
+  a_norm = jax.lax.stop_gradient(optax.tree.norm(a_acc, ord='inf'))
+  nonzero = a_norm > 0
+  safe_a_norm = jnp.where(nonzero & jnp.isfinite(a_norm), a_norm, one)
+  _, exp_a = jnp.frexp(safe_a_norm)
+  shift_a = jnp.clip(-jax.lax.stop_gradient(exp_a), -max_shift, max_shift)
+  scale_a = jnp.ldexp(one, shift_a)
+
+  a_scaled = optax.tree.scale(scale_a, a_acc)
+  aa = optax.tree.vdot(a_scaled, a_scaled)
+
+  # Downscale (x, b) by a power of 2 when max_i |x_i * a_scaled_i| or
+  # |b * scale_a| approaches finfo.max so b * scale_a - <x, a_scaled> cannot
+  # overflow prematurely without underflowing unconstrained leaves.
+  b_finite = jnp.isfinite(b_acc)
+  safe_b = jnp.where(b_finite, b_acc, jnp.zeros_like(b_acc))
+  pre_down = jnp.ldexp(one, -4)
+  xa_pre = jax.tree.map(
+      lambda xi, ai: (pre_down * jax.lax.stop_gradient(xi))
+      * jax.lax.stop_gradient(ai),
+      x_acc,
+      a_scaled,
+  )
+  xa_norm = optax.tree.norm(xa_pre, ord='inf')
+  b_norm = jax.lax.stop_gradient(optax.tree.norm(safe_b, ord='inf'))
+  xa_pos = jnp.isfinite(xa_norm) & (xa_norm > 0)
+  _, exp_xa_pre = jnp.frexp(jnp.where(xa_pos, xa_norm, one))
+  exp_xa = jnp.where(xa_pos, exp_xa_pre + 4, 0)
+  _, exp_b = jnp.frexp(jnp.where(b_norm > 0, b_norm, one))
+  headroom = max_shift - 32
+  extra_down = jax.lax.stop_gradient(
+      jnp.maximum(0, jnp.maximum(exp_xa - headroom, exp_b + shift_a - headroom))
+  )
+  down_1 = jnp.minimum(extra_down, max_shift)
+  down_2 = jnp.minimum(extra_down - down_1, max_shift)
+  down_xb_1 = jnp.ldexp(one, -down_1)
+  down_xb_2 = jnp.ldexp(one, -down_2)
+  up_xb_1 = jnp.ldexp(one, down_1)
+  up_xb_2 = jnp.ldexp(one, down_2)
+
+  total_b_shift = shift_a - down_1 - down_2
+  b_shift_1 = jnp.clip(total_b_shift, -max_shift, max_shift)
+  b_shift_2 = jnp.clip(total_b_shift - b_shift_1, -max_shift, max_shift)
+  b_scaled = (safe_b * jnp.ldexp(one, b_shift_1)) * jnp.ldexp(one, b_shift_2)
+  x_down = optax.tree.scale(down_xb_2, optax.tree.scale(down_xb_1, x_acc))
+  # pyrefly: ignore[unsupported-operation]
+  num = jnp.where(b_finite, b_scaled - optax.tree.vdot(x_down, a_scaled), b_acc)
+
+  if halfspace:
+    infeasible = num < 0
+    safe_num = jnp.where(infeasible, num, zero)
+    safe_aa = jnp.where(infeasible, aa, one)
+    corr = jnp.where(
+        infeasible, ((safe_num / safe_aa) * up_xb_1) * up_xb_2, zero
+    )
+    scalar = jnp.where(jnp.isnan(num), jnp.full_like(corr, jnp.nan), corr)
+  else:
+    scalar = ((num / aa) * up_xb_1) * up_xb_2
+
+  out = optax.tree.add_scale(x_acc, scalar, a_scaled)
+  return jax.tree.map(lambda leaf: leaf.astype(out_dtype), out)
+
+
 def projection_hyperplane(x: Any, a: Any, b: jax.typing.ArrayLike) -> Any:
   r"""Projection onto a hyperplane.
 
@@ -340,9 +429,7 @@ def projection_hyperplane(x: Any, a: Any, b: jax.typing.ArrayLike) -> Any:
   Returns:
     tree with the same structure as ``x``.
   """
-  # pyrefly: ignore[unsupported-operation]
-  scalar = (b - optax.tree.vdot(x, a)) / optax.tree.vdot(a, a)
-  return optax.tree.add_scale(x, scalar, a)
+  return _project_hyperplane_or_halfspace(x, a, b, halfspace=False)
 
 
 def projection_halfspace(x: Any, a: Any, b: jax.typing.ArrayLike) -> Any:
@@ -365,7 +452,4 @@ def projection_halfspace(x: Any, a: Any, b: jax.typing.ArrayLike) -> Any:
   Returns:
     tree with the same structure as ``x``.
   """
-  # pyrefly: ignore[unsupported-operation]
-  scalar = (b - optax.tree.vdot(x, a)) / optax.tree.vdot(a, a)
-  scalar = jnp.clip(scalar, max=0)
-  return optax.tree.add_scale(x, scalar, a)
+  return _project_hyperplane_or_halfspace(x, a, b, halfspace=True)
