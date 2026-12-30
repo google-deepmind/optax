@@ -246,7 +246,17 @@ def projection_l2_sphere(tree: Any, scale: jax.typing.ArrayLike = 1) -> Any:
 
   .. versionadded:: 0.2.4
   """
-  factor = scale / optax.tree.norm(tree)
+  squared_norm = optax.tree.norm(tree, squared=True)
+
+  # A zero-radius sphere contains only the origin.
+  # Avoid division by zero and undefined input derivatives.
+  safe_squared_norm = jnp.where(
+      (scale == 0) & (squared_norm == 0),
+      1,
+      squared_norm,
+  )
+
+  factor = scale / jnp.sqrt(safe_squared_norm)
   return optax.tree.scale(factor, tree)
 
 
