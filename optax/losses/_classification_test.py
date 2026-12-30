@@ -447,22 +447,9 @@ class PolyLossTest(parameterized.TestCase):
       )
 
   @parameterized.named_parameters(
-      dict(
-          testcase_name='float32',
-          dtype=jnp.float32,
-          x64=False,
-          value_rtol=2e-6,
-          deriv_rtol=2e-6,
-          tpu_rtol=1e-5,
-      ),
-      dict(
-          testcase_name='float64',
-          dtype=jnp.float64,
-          x64=True,
-          value_rtol=1e-13,
-          deriv_rtol=1e-14,
-          tpu_rtol=1e-13,
-      ),
+      # Name, dtype, x64, value_rtol, deriv_rtol, tpu_rtol.
+      ('float32', jnp.float32, False, 2e-6, 2e-6, 1e-5),
+      ('float64', jnp.float64, True, 1e-13, 1e-14, 1e-13),
   )
   def test_confident_prediction_near_threshold_derivatives(
       self, dtype, x64, value_rtol, deriv_rtol, tpu_rtol
