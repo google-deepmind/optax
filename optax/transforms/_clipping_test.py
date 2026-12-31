@@ -302,6 +302,23 @@ class ClippingTest(absltest.TestCase):
       np.testing.assert_allclose(actual, expected, atol=1e-6)
     self.assertEqual(num_clipped, 2)
 
+  def test_per_example_global_norm_clip_zero_example_gradient(self):
+    # A zero example is inside the ball, so its contribution is the identity.
+    grads = jnp.array([[0.0, 0.0], [3.0, 4.0]])
+
+    def loss(g, limit):
+      total, _ = _clipping.per_example_global_norm_clip(g, limit)
+      return total.sum()
+
+    # The second row contributes the derivative of (x + y) / norm([x, y]).
+    expected = jnp.array([[1.0, 1.0], [0.032, -0.024]])
+    for grad in (jax.grad(loss), jax.jit(jax.grad(loss))):
+      np.testing.assert_allclose(grad(grads, 1.0), expected, atol=1e-6)
+      np.testing.assert_array_equal(grad(grads, 0.0), jnp.zeros_like(grads))
+      np.testing.assert_array_equal(grad(grads, jnp.inf), jnp.ones_like(grads))
+    _, count = _clipping.per_example_global_norm_clip(grads, 0.0)
+    self.assertEqual(count, 1)
+
   def test_per_example_layer_norm_clip(self):
     # Test data for a model with two layers and a batch size of 4. The
     # 0th layer has one parameter (shape (1)), and the 1st layer has shape

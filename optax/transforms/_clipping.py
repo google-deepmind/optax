@@ -161,11 +161,15 @@ def per_example_global_norm_clip(
         " `grads` to have a batch dimension in the 0th axis."
     )
 
-  global_grad_norms = jax.vmap(optax.tree.norm)(grads)
-  multipliers = jnp.nan_to_num(
-      jnp.minimum(l2_norm_clip / global_grad_norms, 1.0), nan=1.0
-  )
-  num_clipped = jnp.sum(multipliers < 1.0)
+  squared_norms = jax.vmap(lambda g: optax.tree.norm(g, squared=True))(grads)
+  # Mask before sqrt and division to keep the unused branch's VJP finite.
+  # At a zero limit even the zero example has a constant (zero) output.
+  zero = squared_norms == 0
+  unclipped = jnp.sqrt(squared_norms) < l2_norm_clip
+  norms = jnp.sqrt(jnp.where(unclipped | zero, 1, squared_norms))
+  limits = jnp.where(unclipped, 1, l2_norm_clip)
+  multipliers = jnp.nan_to_num(jnp.minimum(limits / norms, 1.0), nan=1.0)
+  num_clipped = jnp.sum((multipliers < 1.0) & ~zero)
   clipped_sum = jax.tree.map(
       lambda g: jnp.tensordot(multipliers, g, axes=1), grads
   )
