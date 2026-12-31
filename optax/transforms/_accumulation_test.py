@@ -21,6 +21,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from optax._src import alias
+from optax._src import base
 from optax._src import combine
 from optax._src import transform
 from optax._src import update
@@ -44,6 +45,38 @@ class Loss(flax.linen.Module):
 
 
 class AccumulationTest(parameterized.TestCase):
+
+  @parameterized.parameters(False, True)
+  def test_multi_steps_chain_forwards_extra_args(self, jit):
+    multi = _accumulation.MultiSteps(alias.polyak_sgd(), every_k_schedule=2)
+    tx = combine.chain(base.identity(), multi.gradient_transformation())
+    direct_params = jnp.array([1., 2., 3.])
+    chained_params = direct_params
+    direct_state = multi.init(direct_params)
+    chained_state = tx.init(chained_params)
+
+    def step(params, state, update_fn):
+      value, grads = jax.value_and_grad(lambda x: jnp.sum(x**2))(params)
+      updates, state = update_fn(grads, state, params, value=value)
+      return update.apply_updates(params, updates), state
+
+    direct_step = lambda params, state: step(params, state, multi.update)
+    chained_step = lambda params, state: step(params, state, tx.update)
+    if jit:
+      direct_step = jax.jit(direct_step)
+      chained_step = jax.jit(chained_step)
+
+    for _ in range(4):
+      direct_params, direct_state = direct_step(direct_params, direct_state)
+      chained_params, chained_state = chained_step(
+          chained_params, chained_state
+      )
+      np.testing.assert_allclose(chained_params, direct_params)
+      jax.tree.map(
+          np.testing.assert_array_equal, chained_state[1], direct_state
+      )
+
+    np.testing.assert_allclose(chained_params, [0.25, 0.5, 0.75])
 
   def test_ema(self):
     values = jnp.array([5.0, 7.0])
