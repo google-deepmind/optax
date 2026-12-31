@@ -1557,6 +1557,30 @@ class CTCTest(parameterized.TestCase):
     for actual_array, expected_array in zip(actual, expected):
       np.testing.assert_allclose(actual_array, expected_array, rtol=self._rtol)
 
+  def test_loss_matches_final_blank_state_and_gradient(self):
+    # Include a repeated label, trailing frames and a fully padded target.
+    logits = jax.random.normal(jax.random.key(0), (3, 6, 4))
+    logit_paddings = _lengths_to_paddings(np.array([6, 4, 2]), 6)
+    labels = jnp.array([[1, 1, 2], [0, 2, -1], [-1, -1, -1]])
+    lengths = np.array([3, 2, 0])
+    label_paddings = _lengths_to_paddings(lengths, 3)
+
+    def loss_only(x):
+      return _classification.ctc_loss(
+          x, logit_paddings, labels, label_paddings, blank_id=3
+      ).sum()
+
+    def loss_from_history(x):
+      _, blank, _ = _classification.ctc_loss_with_forward_probs(
+          x, logit_paddings, labels, label_paddings, blank_id=3
+      )
+      return -blank[-1, jnp.arange(3), lengths].sum()
+
+    loss, grad = jax.jit(jax.value_and_grad(loss_only))(logits)
+    expected, expected_grad = jax.value_and_grad(loss_from_history)(logits)
+    np.testing.assert_allclose(loss, expected, rtol=self._rtol)
+    np.testing.assert_allclose(grad, expected_grad, rtol=self._rtol, atol=1e-7)
+
   @parameterized.parameters(False, True)
   def test_all_masked_padded_frames(self, use_jit):
     logits = jnp.array([[[0.3, -0.2], [-0.1, 0.5]]])

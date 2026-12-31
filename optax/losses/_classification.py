@@ -1139,20 +1139,21 @@ def ctc_loss_with_forward_probs(
 
   # pyrefly: ignore [missing-attribute]
   xs = (logprobs_emit, logprobs_phi, logit_paddings.transpose((1, 0)))
-  _, (logalpha_phi, logalpha_emit) = jax.lax.scan(
+  final_state, (logalpha_phi, logalpha_emit) = jax.lax.scan(
       loop_body, (logalpha_phi_init, logalpha_emit_init), xs
   )
 
-  # last row needs to be updated with the last epsilon transition
-  logalpha_phi_last = update_phi_score(logalpha_phi[-1], logalpha_emit[-1])
-  logalpha_phi = logalpha_phi.at[-1].set(logalpha_phi_last)
+  # Apply the last epsilon transition to the scan carry. When only the loss
+  # is requested, JIT can then discard the two per-frame histories.
+  logalpha_phi_last = update_phi_score(*final_state)
 
   # Probabilities cannot exceed 1.0 (log-probabilities cannot exceed 0.0). Due
   # to float32 rounding in log_softmax and logaddexp, values can round slightly
   # above zero for confident predictions. Clamp to maintain mathematical bounds.
   logalpha_phi = jnp.minimum(logalpha_phi, 0.0)
   logalpha_emit = jnp.minimum(logalpha_emit, 0.0)
-  logalpha_phi_last = logalpha_phi[-1]
+  logalpha_phi_last = jnp.minimum(logalpha_phi_last, 0.0)
+  logalpha_phi = logalpha_phi.at[-1].set(logalpha_phi_last)
 
   # extract per_seq_loss
   per_seq_loss = -jnp.take_along_axis(
