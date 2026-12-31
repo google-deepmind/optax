@@ -421,6 +421,7 @@ class MultiSteps:
         getattr(state, 'mini_step') == 0, getattr(state, 'gradient_step') > 0
     )
 
-  def gradient_transformation(self) -> base.GradientTransformation:
-    # pyrefly: ignore[bad-argument-type]
-    return base.GradientTransformation(init=self.init, update=self.update)
+  def gradient_transformation(self) -> base.GradientTransformationExtraArgs:
+    return base.GradientTransformationExtraArgs(
+        init=self.init, update=self.update
+    )
