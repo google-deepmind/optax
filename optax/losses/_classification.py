@@ -83,6 +83,11 @@ def sigmoid_binary_cross_entropy(
   # log(1 - sigmoid(x)) = log_sigmoid(-x), the latter more numerically stable
   # pyrefly: ignore[unsupported-operation]
   log_not_p = jax.nn.log_sigmoid(-logits)
+  # At matching infinite logits, the zero-weighted log probability must
+  # contribute zero rather than NaN (0 * -inf). Restrict the guard to
+  # infinite values to preserve derivatives with respect to finite labels.
+  log_p = jnp.where((labels == 0) & jnp.isneginf(log_p), 0., log_p)
+  log_not_p = jnp.where((labels == 1) & jnp.isneginf(log_not_p), 0., log_not_p)
   return -labels * log_p - (1.0 - labels) * log_not_p
 
 

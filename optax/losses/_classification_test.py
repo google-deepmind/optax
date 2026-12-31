@@ -294,6 +294,52 @@ class SoftmaxCrossEntropyWithIntegerLabelsTest(parameterized.TestCase):
 
 class SigmoidCrossEntropyTest(parameterized.TestCase):
 
+  @parameterized.parameters(jnp.float16, jnp.bfloat16, jnp.float32)
+  def test_infinite_logits(self, dtype):
+    logits = jnp.array([jnp.inf, -jnp.inf, jnp.inf, -jnp.inf,
+                        jnp.inf, -jnp.inf], dtype=dtype)
+    labels = jnp.array([1., 0., 0., 1., 0.5, 0.5], dtype=dtype)
+    expected = jnp.array([0., 0., jnp.inf, jnp.inf, jnp.inf, jnp.inf],
+                         dtype=dtype)
+    fn = _classification.sigmoid_binary_cross_entropy
+    for loss_fn in (fn, jax.jit(fn)):
+      actual = loss_fn(logits, labels)
+      self.assertEqual(actual.dtype, dtype)
+      np.testing.assert_array_equal(actual, expected)
+    grad_fn = jax.grad(lambda x: fn(x, labels).sum())
+    np.testing.assert_array_equal(
+        jax.jit(grad_fn)(logits),
+        jnp.array([0., 0., 1., -1., 0.5, -0.5], dtype=dtype),
+    )
+
+  def test_finite_logits_label_gradients(self):
+    logits = jnp.array([-4., 4., 0.5])
+    labels = jnp.array([0., 1., 0.3])
+    fn = _classification.sigmoid_binary_cross_entropy
+    np.testing.assert_allclose(
+        jax.grad(lambda y: fn(logits, y).sum())(labels),
+        -logits,
+        rtol=1e-6,
+    )
+
+  def test_inactive_negative_class_does_not_make_loss_nan(self):
+    # A hard mask sets invalid class logits to -inf before computing the loss.
+    logits = jnp.array([0.5, -1., 3.])
+    mask = jnp.array([True, True, False])
+    labels = jnp.array([1., 0., 0.])
+    fn = _classification.sigmoid_binary_cross_entropy
+
+    def loss_fn(x):
+      return fn(jnp.where(mask, x, -jnp.inf), labels).sum()
+
+    expected = fn(logits[:2], labels[:2]).sum()
+    np.testing.assert_allclose(jax.jit(loss_fn)(logits), expected, rtol=1e-6)
+    np.testing.assert_allclose(
+        jax.grad(loss_fn)(logits),
+        jnp.where(mask, jax.nn.sigmoid(logits) - labels, 0.),
+        atol=1e-6,
+    )
+
   @parameterized.parameters(
       {
           'preds': np.array([-1e09, -1e-09]),
@@ -447,22 +493,22 @@ class PolyLossTest(parameterized.TestCase):
       )
 
   @parameterized.named_parameters(
-      dict(
-          testcase_name='float32',
-          dtype=jnp.float32,
-          x64=False,
-          value_rtol=2e-6,
-          deriv_rtol=2e-6,
-          tpu_rtol=1e-5,
-      ),
-      dict(
-          testcase_name='float64',
-          dtype=jnp.float64,
-          x64=True,
-          value_rtol=1e-13,
-          deriv_rtol=1e-14,
-          tpu_rtol=1e-13,
-      ),
+      {
+          'testcase_name': 'float32',
+          'dtype': jnp.float32,
+          'x64': False,
+          'value_rtol': 2e-6,
+          'deriv_rtol': 2e-6,
+          'tpu_rtol': 1e-5,
+      },
+      {
+          'testcase_name': 'float64',
+          'dtype': jnp.float64,
+          'x64': True,
+          'value_rtol': 1e-13,
+          'deriv_rtol': 1e-14,
+          'tpu_rtol': 1e-13,
+      },
   )
   def test_confident_prediction_near_threshold_derivatives(
       self, dtype, x64, value_rtol, deriv_rtol, tpu_rtol
