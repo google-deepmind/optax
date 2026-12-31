@@ -334,6 +334,20 @@ class ProjectionsTest(parameterized.TestCase):
     y_expected = (7 / 25, 26 / 25)
     assert optax.tree.allclose(y_actual, y_expected)
 
+  @parameterized.parameters(False, True)
+  def test_projection_hyperplane_complex(self, jit):
+    project = proj.projection_hyperplane
+    if jit:
+      project = jax.jit(project)
+    a = jnp.array([1.0 + 1j, 1.0 - 1j])
+    x = jnp.array([1j, 2.0])
+    b = 1j
+
+    y = project(x, a, b)
+    np.testing.assert_allclose(jnp.vdot(a, y), b)
+    np.testing.assert_allclose(y, [-0.25 - 0.25j, 0.75 + 0.25j])
+    np.testing.assert_allclose(project(y, a, b), y)
+
   def test_projection_halfspace_1(self):
     x = (1.0, 2.0)
     a = (3.0, 4.0)
