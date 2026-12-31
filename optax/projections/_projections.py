@@ -331,6 +331,8 @@ def projection_hyperplane(x: Any, a: Any, b: jax.typing.ArrayLike) -> Any:
     \operatorname{argmin}_y \|x - y\|_2^2 \quad \text{subject to} \quad
     \langle a, y \rangle = b
 
+  For complex inputs the inner product conjugates the normal ``a``.
+
   Args:
     x: tree to project.
     a: tree defining hyperplane onto which to project. Must have the same
@@ -341,7 +343,7 @@ def projection_hyperplane(x: Any, a: Any, b: jax.typing.ArrayLike) -> Any:
     tree with the same structure as ``x``.
   """
   # pyrefly: ignore[unsupported-operation]
-  scalar = (b - optax.tree.vdot(x, a)) / optax.tree.vdot(a, a)
+  scalar = (b - optax.tree.vdot(a, x)) / optax.tree.vdot(a, a)
   return optax.tree.add_scale(x, scalar, a)
 
 
