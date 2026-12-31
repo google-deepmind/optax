@@ -19,6 +19,7 @@ Networks without Learning Rates Through Coin Betting" by Francesco Orabona and
 Tatiana Tommasi.
 """
 from collections.abc import Callable
+import copy
 from typing import Any, NamedTuple, Optional, Union
 
 import jax
@@ -55,15 +56,14 @@ def scale_by_cocob(
   """
 
   def init_fn(params):
-    init_adapt = optax.tree.zeros_like(params)
     init_scale = optax.tree.ones_like(params)
     init_scale = optax.tree.scale(eps, init_scale)
     return COCOBState(
-        init_particles=params,
-        cumulative_gradients=init_adapt,
+        init_particles=jax.tree.map(copy.copy, params),
+        cumulative_gradients=optax.tree.zeros_like(params),
         scale=init_scale,
-        subgradients=init_adapt,
-        reward=init_adapt,
+        subgradients=optax.tree.zeros_like(params),
+        reward=optax.tree.zeros_like(params),
     )
 
   def update_fn(updates, state, params):

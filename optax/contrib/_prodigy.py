@@ -20,6 +20,7 @@ Konstantin Mishchenko and Aaron Defazio. A new variant of D-Adapt Adam that
 adapts the learning rate faster.
 """
 from collections.abc import Callable
+import copy
 from typing import Any, NamedTuple, Optional, Union
 
 import jax
@@ -109,7 +110,7 @@ def prodigy(
     exp_avg = optax.tree.zeros_like(params)
     exp_avg_sq = optax.tree.zeros_like(params)
     grad_sum = optax.tree.zeros_like(params)
-    params0 = params
+    params0 = jax.tree.map(copy.copy, params)
     estim_lr = jnp.asarray(estim_lr0, dtype=params_dtype)
     numerator_weighted = jnp.zeros((), dtype=params_dtype)
     count = jnp.zeros((), jnp.int32)

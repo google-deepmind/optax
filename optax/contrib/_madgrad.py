@@ -14,6 +14,7 @@
 # ==============================================================================
 """MADGRAD optimizer."""
 
+import copy
 from typing import NamedTuple
 
 import jax
@@ -66,9 +67,7 @@ def scale_by_madgrad(
         count=jnp.zeros([], jnp.int32),
         grad_sum_sq=tree.zeros_like(params),
         s=tree.zeros_like(params),
-        # Store initial parameters (x0). We use jax.tree.map to handle
-        # arbitrary tree structures (including placeholders) correctly.
-        x0=jax.tree.map(lambda x: x, params),
+        x0=jax.tree.map(copy.copy, params),
     )
 
   def update_fn(updates, state, params=None):
