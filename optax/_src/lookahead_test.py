@@ -88,6 +88,55 @@ class LookaheadTest(parameterized.TestCase):
 
     return params, opt_state
 
+  def test_init_synced_with_donated_training_step(self):
+    optimizer = lookahead.lookahead(
+        alias.sgd(0.1), sync_period=3, slow_step_size=0.5
+    )
+
+    def step(params, state):
+      grads = jax.grad(lambda p: jnp.sum(p**2))(params.fast)
+      updates, state = optimizer.update(grads, state, params)
+      return update.apply_updates(params, updates), state
+
+    donated_step = jax.jit(step, donate_argnums=(0, 1))
+    control_step = jax.jit(step)
+    initial = jnp.array([1.0, 2.0])
+    donated = lookahead.LookaheadParams.init_synced(initial)
+    control = lookahead.LookaheadParams.init_synced(initial.copy())
+    donated_state = optimizer.init(donated)
+    control_state = optimizer.init(control)
+
+    for i in range(5):
+      donated, donated_state = donated_step(donated, donated_state)
+      control, control_state = control_step(control, control_state)
+      test_utils.assert_trees_all_close(donated, control)
+      test_utils.assert_trees_all_close(donated_state, control_state)
+      if i == 2:
+        np.testing.assert_allclose(donated.fast, donated.slow)
+
+  def test_init_synced_preserves_tree_and_dtypes(self):
+    params = {
+        'x': jnp.array([1., 2.], dtype=jnp.float32),
+        'y': (np.array([3, 4], dtype=np.int32),),
+    }
+    synced = lookahead.LookaheadParams.init_synced(params)
+    self.assertEqual(
+        jax.tree.structure(synced.fast), jax.tree.structure(params)
+    )
+    self.assertEqual(
+        jax.tree.structure(synced.slow), jax.tree.structure(params)
+    )
+    self.assertFalse(np.shares_memory(synced.slow['y'][0], params['y'][0]))
+    for original, fast, slow in zip(
+        jax.tree.leaves(params),
+        jax.tree.leaves(synced.fast),
+        jax.tree.leaves(synced.slow),
+    ):
+      np.testing.assert_array_equal(fast, original)
+      np.testing.assert_array_equal(slow, original)
+      self.assertEqual(fast.dtype, original.dtype)
+      self.assertEqual(slow.dtype, original.dtype)
+
   def test_lookahead(self):
     """Tests the lookahead optimizer in an analytically tractable setting."""
     sync_period = 3

@@ -14,6 +14,7 @@
 # ==============================================================================
 """A lookahead optimization wrapper."""
 
+import copy
 from typing import NamedTuple
 
 from absl import logging
@@ -56,8 +57,8 @@ class LookaheadParams(NamedTuple):
 
   @classmethod
   def init_synced(cls, params: base.Params) -> 'LookaheadParams':
-    """Initialize a pair of synchronized lookahead parameters."""
-    return cls(slow=params, fast=params)
+    """Initialize synchronized parameters with an independent slow copy."""
+    return cls(slow=jax.tree.map(copy.copy, params), fast=params)
 
 
 def lookahead(
