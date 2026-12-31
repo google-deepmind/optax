@@ -52,5 +52,10 @@ def smooth_labels(
     num_categories = jnp.size(labels, axis)
   else:
     num_categories = jnp.sum(where, axis, keepdims=True)
-  # pyrefly: ignore [bad-return]
-  return (1.0 - alpha) * labels + alpha / num_categories
+  # A large vocabulary can overflow float16 before division. Keep the
+  # broadcast in float32 too, so its backward reduction does not overflow.
+  out_dtype = jnp.result_type(labels, alpha)
+  if jnp.result_type(alpha) == jnp.float16:
+    alpha = jnp.asarray(alpha, dtype=jnp.float32)
+  smoothed = (1.0 - alpha) * labels + alpha / num_categories
+  return jnp.asarray(smoothed, dtype=out_dtype)

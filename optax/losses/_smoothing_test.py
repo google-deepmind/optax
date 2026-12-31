@@ -49,6 +49,29 @@ class SmoothLabelsTest(absltest.TestCase):
         atol=1e-4,
     )
 
+  def test_large_vocabulary_float16(self):
+    # The vocabulary size overflows float16, but 0.125 / 2**17 is exact.
+    size = 2**17
+    labels = jax.nn.one_hot(0, size, dtype=jnp.float16)
+    alpha = jnp.float16(0.125)
+    for mask in (None, jnp.ones_like(labels, dtype=bool)):
+      with self.subTest(masked=mask is not None):
+        smoothed = jax.jit(_smoothing.smooth_labels)(labels, alpha, where=mask)
+        self.assertEqual(smoothed.dtype, labels.dtype)
+        np.testing.assert_array_equal(smoothed[1:], 2.0**-20)
+        mass = smoothed.sum(dtype=jnp.float32)
+        np.testing.assert_allclose(mass, 1, atol=1e-6)
+
+  def test_large_vocabulary_alpha_gradient(self):
+    labels = jax.nn.one_hot(0, 2**17, dtype=jnp.float16)
+
+    def total_mass(alpha):
+      return _smoothing.smooth_labels(labels, alpha).sum(dtype=jnp.float32)
+
+    # Redistributing probability mass should not change the total.
+    grad = jax.jit(jax.grad(total_mass))(jnp.float16(0.125))
+    np.testing.assert_allclose(grad, 0.0, atol=1e-6)
+
   def test_batched(self):
     """Tests for a full batch."""
     np.testing.assert_allclose(
