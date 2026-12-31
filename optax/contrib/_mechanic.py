@@ -26,6 +26,7 @@ of O(d) computations. We largely expect the wall clock time with and without
 using Mechanic to be the same for reasonably large batch sizes (>1k).
 """
 
+import copy
 from typing import NamedTuple, Optional, Any, Union
 
 import jax
@@ -108,7 +109,7 @@ def mechanize(
   base_optimizer = base.with_extra_args_support(base_optimizer)
 
   def init_fn(params: base.Params) -> MechanicState:
-    x0 = params
+    x0 = jax.tree.map(copy.copy, params)
     # Define state parameters with the lowest dtype of the parameters to avoid
     # dtype promotion of parameters resulting in a dtype mismatch between
     # parameters and updates.

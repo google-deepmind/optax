@@ -223,6 +223,44 @@ def _setup_mixed_tensor_target(dtype):
 
 class ContribTest(parameterized.TestCase):
 
+  @parameterized.named_parameters(
+      ('mechanic', lambda: contrib.mechanize(alias.sgd(0.1))),
+      ('prodigy', lambda: contrib.prodigy(1.0)),
+      ('madgrad', lambda: contrib.madgrad(0.1)),
+      ('cocob', contrib.cocob),
+  )
+  def test_initial_state_buffer_donation(self, make_optimizer):
+    opt = make_optimizer()
+    # Python scalar leaves are valid ArrayLike parameters too.
+    opt.init({'x': 1.0})
+
+    def make_params():
+      return {
+          'x': jnp.array([1.0, -2.0], dtype=jnp.float32),
+          'y': (jnp.array(0.5, dtype=jnp.float32),),
+      }
+
+    def step(params, state):
+      grads = jax.grad(
+          lambda p: sum(jnp.sum(x**2) for x in jax.tree.leaves(p))
+      )(params)
+      updates, state = opt.update(grads, state, params)
+      return update.apply_updates(params, updates), state
+
+    donated_step = jax.jit(step, donate_argnums=(0, 1))
+    control_step = jax.jit(step)
+    params, control_params = make_params(), make_params()
+    state, control_state = opt.init(params), opt.init(control_params)
+    for _ in range(3):
+      control_params, control_state = control_step(
+          control_params, control_state
+      )
+      params, state = donated_step(params, state)
+      actual, expected = (params, state), (control_params, control_state)
+      test_utils.assert_trees_all_equal_shapes(actual, expected)
+      test_utils.assert_trees_all_equal_dtypes(actual, expected)
+      test_utils.assert_trees_all_close(actual, expected)
+
   @parameterized.product(_ALL_OPTIMIZERS_UNDER_TEST, wrap=[True, False])
   def test_optimizers_accept_extra_args(
       self, opt_name, opt_kwargs, wrapper_name, wrapper_kwargs, wrap):
