@@ -850,6 +850,21 @@ class GeneralizedKLDivergenceTest(parameterized.TestCase):
     np.testing.assert_allclose(g_tgt_eq, 0.0, atol=0.0)
 
 
+class MaskedClassTest(parameterized.TestCase):
+
+  @parameterized.parameters(
+      (_classification.multiclass_hinge_loss, [3., 0.]),
+      (_classification.multiclass_perceptron_loss, [2., 0.]),
+  )
+  def test_masked_non_target(self, loss_fn, expected):
+    scores = jnp.array([[3., 1., -jnp.inf], [1., 3., -jnp.inf]])
+    labels = jnp.array([1, 1])
+    np.testing.assert_array_equal(loss_fn(scores, labels), expected)
+    np.testing.assert_array_equal(jax.jit(loss_fn)(scores, labels), expected)
+    grads = jax.grad(lambda x: loss_fn(x, labels).sum())(scores)
+    np.testing.assert_array_equal(grads, [[1., -1., 0.], [0., 0., 0.]])
+
+
 class PerceptronTest(parameterized.TestCase):
 
   def test_binary(self):

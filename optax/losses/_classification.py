@@ -425,7 +425,14 @@ def multiclass_logistic_loss(
   return softmax_cross_entropy_with_integer_labels(logits, labels)
 
 
-_dot_last_dim = jnp.vectorize(jnp.dot, signature='(n),(n)->()')
+def _target_score(
+    scores: jax.typing.ArrayLike, one_hot_labels: jax.Array
+) -> jax.Array:
+  # A one-hot dot product would multiply masked scores by zero (0 * -inf).
+  # Use zeros of the label dtype to keep the dot product's type promotion.
+  return jnp.sum(
+      jnp.where(one_hot_labels, scores, jnp.zeros_like(one_hot_labels)), axis=-1
+  )
 
 
 def multiclass_hinge_loss(
@@ -448,7 +455,7 @@ def multiclass_hinge_loss(
   """
   # pyrefly: ignore [missing-attribute]
   one_hot_labels = jax.nn.one_hot(labels, scores.shape[-1])
-  return jnp.max(scores + 1.0 - one_hot_labels, axis=-1) - _dot_last_dim(
+  return jnp.max(scores + 1.0 - one_hot_labels, axis=-1) - _target_score(
       scores, one_hot_labels
   )
 
@@ -474,7 +481,7 @@ def multiclass_perceptron_loss(
   """
   # pyrefly: ignore [missing-attribute]
   one_hot_labels = jax.nn.one_hot(labels, scores.shape[-1])
-  return jnp.max(scores, axis=-1) - _dot_last_dim(scores, one_hot_labels)
+  return jnp.max(scores, axis=-1) - _target_score(scores, one_hot_labels)
 
 
 def poly_loss_cross_entropy(
