@@ -131,6 +131,31 @@ class NumericsTest(parameterized.TestCase):
     g = dnorm_dx(float32_array(jnp.zeros((3, 4))), float32_array(3.0))
     np.testing.assert_array_equal(g, jnp.zeros_like(g))
 
+  @parameterized.named_parameters(
+      ("square", (2, 2), 1, False),
+      ("rectangular", (2, 3), -1, False),
+      ("matrix", (2, 1, 3), (-2, -1), False),
+      ("keepdims", (2, 3), 1, True),
+  )
+  def test_safe_norm_per_example(self, shape, axis, keepdims):
+    x = jnp.zeros(np.prod(shape)).at[:2].set(jnp.array([3.0, 4.0]))
+    x = x.reshape(shape)
+    norms = jnp.linalg.norm(x, axis=axis, keepdims=keepdims)
+    limits = jnp.array([1.0, 6.0]).reshape(norms.shape)
+    norm = jax.jit(
+        functools.partial(numerics.safe_norm, axis=axis, keepdims=keepdims)
+    )
+    np.testing.assert_allclose(norm(x, limits), jnp.maximum(norms, limits))
+    grad = jax.grad(lambda v: norm(v, limits).sum())(x)
+    np.testing.assert_allclose(grad, x / 5)
+
+  def test_safe_norm_broadcasts_one_vector_to_multiple_bounds(self):
+    x = jnp.array([3.0, 4.0])
+    limits = jnp.array([1.0, 5.0, 6.0])
+    np.testing.assert_allclose(
+        numerics.safe_norm(x, limits), jnp.array([5.0, 5.0, 6.0])
+    )
+
   def test_safe_rms(self):
     drms_dx = jax.jit(jax.grad(numerics.safe_root_mean_squares))
     # Test gradient is 0. in 0. when zero min rms is used.

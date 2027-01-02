@@ -77,10 +77,18 @@ def safe_norm(
     The safe norm of the input vector, accounting for correct gradient.
   """
   norm = jnp.linalg.norm(x, ord=ord, axis=axis, keepdims=True)
-  x = jnp.where(norm <= min_norm, jnp.ones_like(x), x)
-  norm = jnp.squeeze(norm, axis=axis) if not keepdims else norm
+  # Compare bounds in the output shape, then restore the reduced axes to mask x.
+  output = norm if keepdims else jnp.squeeze(norm, axis=axis)
+  clipped = output <= min_norm
+  mask = clipped
+  if clipped.shape != output.shape:
+    # A single norm can serve several bounds. Mask it only if all clip it.
+    shape = (1,) * (clipped.ndim - output.ndim) + output.shape
+    axes = tuple(i for i, n in enumerate(shape) if n == 1)
+    mask = jnp.all(clipped, axis=axes)
+  x = jnp.where(mask.reshape(norm.shape), jnp.ones_like(x), x)
   masked_norm = jnp.linalg.norm(x, ord=ord, axis=axis, keepdims=keepdims)
-  return jnp.where(norm <= min_norm, min_norm, masked_norm)
+  return jnp.where(clipped, min_norm, masked_norm)
 
 
 def safe_root_mean_squares(
