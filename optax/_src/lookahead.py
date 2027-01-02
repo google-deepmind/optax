@@ -14,7 +14,7 @@
 # ==============================================================================
 """A lookahead optimization wrapper."""
 
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from absl import logging
 import jax
@@ -65,7 +65,7 @@ def lookahead(
     sync_period: jax.typing.ArrayLike,  # int
     slow_step_size: jax.typing.ArrayLike,  # float
     reset_state: bool = False,
-) -> base.GradientTransformation:
+) -> base.GradientTransformationExtraArgs:
   """Lookahead optimizer.
 
   Performs steps with a fast optimizer and periodically updates a set of slow
@@ -85,9 +85,10 @@ def lookahead(
       after each synchronization.
 
   Returns:
-    A :class:`optax.GradientTransformation` with init and update functions. The
-    updates passed to the update function should be calculated using the fast
-    lookahead parameters only.
+    A :class:`optax.GradientTransformationExtraArgs` with init and update
+    functions. The updates passed to the update function should be calculated
+    using the fast lookahead parameters only. Extra arguments are passed to the
+    fast optimizer.
 
   Example:
     >>> import optax
@@ -113,6 +114,8 @@ def lookahead(
   if sync_period < 1:  # pyrefly: ignore[unsupported-operation]
     raise ValueError('Synchronization period must be >= 1.')
 
+  fast_optimizer = base.with_extra_args_support(fast_optimizer)
+
   def init_fn(params: base.Params) -> LookaheadState:
     fast_params = getattr(params, 'fast', None)
     if fast_params is None:
@@ -130,10 +133,13 @@ def lookahead(
     )
 
   def update_fn(
-      updates: base.Updates, state: LookaheadState, params: LookaheadParams
+      updates: base.Updates,
+      state: LookaheadState,
+      params: LookaheadParams,
+      **extra_args: Any,
   ) -> tuple[LookaheadParams, LookaheadState]:
     updates, fast_state = fast_optimizer.update(
-        updates, state.fast_state, params.fast
+        updates, state.fast_state, params.fast, **extra_args
     )
 
     sync_next = state.steps_since_sync == (sync_period - 1)
@@ -152,7 +158,7 @@ def lookahead(
     return updates, LookaheadState(fast_state, steps_since_sync)
 
   # pyrefly: ignore[bad-argument-type]
-  return base.GradientTransformation(init_fn, update_fn)
+  return base.GradientTransformationExtraArgs(init_fn, update_fn)
 
 
 def _lookahead_update(

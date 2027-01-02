@@ -47,7 +47,7 @@ This is the simple drop-in SAM optimizer from the paper.
 """
 
 from collections.abc import Callable
-from typing import NamedTuple, Optional
+from typing import Any, NamedTuple, Optional
 
 import jax
 import jax.numpy as jnp
@@ -175,10 +175,17 @@ def sam(
     at each adversarial step::
 
       grad_fn = jax.grad(lambda params, i: loss(params, batches[i]))
+
+    Other extra arguments, such as ``value``, are passed unchanged to both
+    optimizers. With ``opaque_mode=True`` they are not recomputed at the
+    adversarial parameters.
   """
 
   if sync_period < 1:
     raise ValueError("Synchronization period must be >= 1.")
+
+  optimizer = base.with_extra_args_support(optimizer)
+  adv_optimizer = base.with_extra_args_support(adv_optimizer)
 
   def init_fn(params: base.Params) -> SAMState:
     return SAMState(
@@ -199,18 +206,19 @@ def sam(
       params: Optional[base.Params],
       *,
       grad_fn: Optional[Callable[[base.Params, int], base.Updates]] = None,
+      **extra_args: Any,
   ) -> tuple[base.Updates, SAMState]:
     del grad_fn
     first_step = state.steps_since_sync == 0
     last_step = state.steps_since_sync == sync_period - 1
 
     adv_updates, adv_state = adv_optimizer.update(
-        updates, state.adv_state, params
+        updates, state.adv_state, params, **extra_args
     )
     adv_updates = jax.tree.map(lambda x: -x, adv_updates)
 
     opt_updates, opt_state = optimizer.update(
-        updates, state.opt_state, state.cache
+        updates, state.opt_state, state.cache, **extra_args
     )
     opt_updates = jax.tree.map(
         lambda c, p, u: c - p + u, state.cache, params, opt_updates
@@ -242,6 +250,7 @@ def sam(
       params: Optional[base.Params],
       *,
       grad_fn: Optional[Callable[[base.Params, int], base.Updates]] = None,
+      **extra_args: Any,
   ) -> tuple[base.Updates, SAMState]:
     if grad_fn is None:
       raise ValueError("grad_fn must be provided when opaque_mode=True.")
@@ -252,7 +261,7 @@ def sam(
     adv_state = state.adv_state
     for i in range(sync_period - 1):
       adv_updates, adv_state = adv_optimizer.update(
-          adv_updates, adv_state, adv_params
+          adv_updates, adv_state, adv_params, **extra_args
       )
       adv_updates = jax.tree.map(lambda x: -x, adv_updates)
 
@@ -267,7 +276,7 @@ def sam(
       adv_state = adv_optimizer.init(outer_params)
 
     updates, opt_state = optimizer.update(
-        adv_updates, state.opt_state, outer_params
+        adv_updates, state.opt_state, outer_params, **extra_args
     )
 
     return updates, SAMState(
