@@ -492,31 +492,26 @@ def tree_set(
           # replaces with the new value
           new_children_with_keys.update({key: kwargs[key]})
         else:
-          if isinstance(child, (dict, list, tuple)):
-            # If the child is itself a pytree, further search in the child to
-            # replace the given value
-            # pyrefly: ignore [no-matching-overload]
-            new_children_with_keys.update({key: _replace(child_path, child)})
-          else:
-            # If the child is just a leaf that does not contain the key or
-            # satisfies the filtering operation, just return the child.
-            # pyrefly: ignore [no-matching-overload]
-            new_children_with_keys.update({key: child})
+          # Otherwise, further search in the child to replace the given value
+          # pyrefly: ignore [no-matching-overload]
+          new_children_with_keys.update({key: _replace_all(child_path, child)})
       return _set_children(node, new_children_with_keys)
 
     return node
 
-  # Mimics jax.tree_util.tree_map_with_path(_replace, tree, is_leaf)
-  # except that the paths we consider can contain NamedTupleKeys
-  _, treedef = jax.tree.flatten(tree, is_leaf=has_any_key)
-  tree_leaves_with_path = _tree_leaves_with_named_tuple_path(
-      tree, is_leaf=has_any_key
-  )
-  tree_leaves_with_path = list(zip(*tree_leaves_with_path))
-  new_tree = treedef.unflatten(
-      _replace(*xs) for xs in zip(*tree_leaves_with_path)
-  )
-  return new_tree
+  def _replace_all(path: _KeyPath, subtree: Any) -> Any:
+    """Apply _replace to all the nodes of a subtree located at path."""
+    # Mimics jax.tree_util.tree_map_with_path(_replace, subtree, is_leaf)
+    # except that the paths we consider can contain NamedTupleKeys
+    treedef = jax.tree.structure(subtree, is_leaf=has_any_key)
+    leaves_with_path = _tree_leaves_with_named_tuple_path(
+        subtree, is_leaf=has_any_key
+    )
+    return treedef.unflatten(
+        _replace((*path, *subpath), node) for subpath, node in leaves_with_path
+    )
+
+  return _replace_all((), tree)
 
 
 def _tree_get_all_with_path(
