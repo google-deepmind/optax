@@ -328,6 +328,27 @@ class ExponentialTest(parameterized.TestCase):
         expected_vals, np.array(generated_vals), atol=1e-3
     )
 
+  @parameterized.parameters(0, 7)
+  def test_staircase_boundaries_under_jit(self, transition_begin):
+    """Each decay must start exactly at its boundary step under jit."""
+    # The float32 reciprocals of these values round down.
+    for transition_steps in [41, 47, 850, 1900]:
+      boundaries = transition_steps * np.arange(1, 9)
+      counts = np.concatenate([boundaries - 1, boundaries, boundaries + 1])
+      schedule_fn = jax.jit(
+          _schedule.exponential_decay(
+              init_value=1.0,
+              transition_steps=transition_steps,
+              decay_rate=0.5,
+              transition_begin=transition_begin,
+              staircase=True,
+          )
+      )
+      np.testing.assert_allclose(
+          schedule_fn(jnp.asarray(counts + transition_begin)),
+          0.5 ** (counts // transition_steps),
+      )
+
   def test_immutable_count(self):
     """Checks constant schedule for exponential decay schedule."""
     num_steps = 5
