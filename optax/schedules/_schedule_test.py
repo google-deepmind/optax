@@ -635,6 +635,24 @@ class PiecewiseInterpolateTest(absltest.TestCase):
     ]
     np.testing.assert_allclose(generated_vals, expected_vals, atol=1e-3)
 
+  def test_inactive_intervals_do_not_overflow(self):
+    # The first interval is only one step long. Extrapolating it to a
+    # late float16 count can overflow, even though it is no longer active.
+    counts = jnp.array([0, 1, 16384, 24576, 32768, 60000], jnp.float16)
+    fractions = (np.asarray(counts, dtype=np.float64)[2:4] - 1) / 32767
+    for interpolate_type in ('linear', 'cosine'):
+      with self.subTest(interpolate_type=interpolate_type):
+        schedule = _schedule.piecewise_interpolate_schedule(
+            interpolate_type, jnp.float16(10), {1: 0.5, 32768: 0.1}
+        )
+        weights = fractions
+        if interpolate_type == 'cosine':
+          weights = 0.5 * (1 - np.cos(np.pi * fractions))
+        expected = [10, 5, *(5 - 4.5 * weights), 0.5, 0.5]
+        actual = jax.jit(jax.vmap(schedule))(counts)
+        self.assertEqual(actual.dtype, jnp.float16)
+        np.testing.assert_allclose(actual, expected, rtol=2e-3, atol=2e-3)
+
   def test_empty_dict(self):
     schedule_fn = jax.jit(
         _schedule.piecewise_interpolate_schedule('linear', 13.0, {})
