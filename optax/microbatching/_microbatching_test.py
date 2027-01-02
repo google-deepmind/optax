@@ -341,6 +341,21 @@ class MicrobatchingTest(parameterized.TestCase):
     test_utils.assert_trees_all_close(aux.metrics, expected_norms)
     self.assertIsNone(aux.aux)
 
+  @parameterized.parameters(None, 2)
+  def test_micro_grad_unbatched_arg_after_batch(self, microbatch_size):
+    def loss(params, x, scale):
+      return scale * jnp.sum((x @ params) ** 2)
+
+    grad_fn = microbatching.micro_grad(loss, microbatch_size=microbatch_size)
+    params = jnp.array([1.0, 2.0])
+    x = jnp.arange(8.0).reshape(4, 2)
+
+    expected = jax.grad(loss)(params, x, 3.0)
+    test_utils.assert_trees_all_close(grad_fn(params, x, 3.0)[0], expected)
+    test_utils.assert_trees_all_close(
+        grad_fn(params, x, scale=3.0)[0], expected
+    )
+
   def test_micro_grad_early_stopping(self):
     grad_fn = microbatching.micro_grad(
         lambda c, x: c * x.sum(), microbatch_size=4, num_real_microbatches=3

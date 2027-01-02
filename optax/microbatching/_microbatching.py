@@ -782,22 +782,21 @@ def micro_grad(
     )
     return result, aux
 
-  in_axes = [None] * (max(batch_argnums) + 1)
-  for i in batch_argnums:
-    in_axes[i] = 0  # pyrefly: ignore[unsupported-operation]
-  micro_fun = micro_vmap(
-      grad_fn,
-      in_axes=in_axes,  # pyrefly: ignore[bad-argument-type]
-      accumulator=(accumulator, AccumulationType.CONCAT),
-      microbatch_size=microbatch_size,
-      num_real_microbatches=num_real_microbatches,
-  )
-  if keep_batch_dim:
-    micro_fun = _with_extra_batch_axis(micro_fun, batch_argnums)
-
   @functools.partial(jax.named_call, name=f'micro_grad_size_{microbatch_size}')
   def final_fn(*args, **kwargs):
     args, kwargs = _normalize_call(original_sig, args, kwargs)
+    # vmap needs an axis for every positional argument, including the unbatched
+    # ones after the last batch argument.
+    in_axes = [0 if i in batch_argnums else None for i in range(len(args))]
+    micro_fun = micro_vmap(
+        grad_fn,
+        in_axes=in_axes,  # pyrefly: ignore[bad-argument-type]
+        accumulator=(accumulator, AccumulationType.CONCAT),
+        microbatch_size=microbatch_size,
+        num_real_microbatches=num_real_microbatches,
+    )
+    if keep_batch_dim:
+      micro_fun = _with_extra_batch_axis(micro_fun, batch_argnums)
     return micro_fun(*args, **kwargs)
 
   return final_fn
