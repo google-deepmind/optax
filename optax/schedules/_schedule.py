@@ -475,7 +475,10 @@ def piecewise_interpolate_schedule(
     values = jnp.cumprod(jnp.stack((init_value,) + scales))
     interval_sizes = jnp.maximum(bounds[1:] - bounds[:-1], 1)
     indicator = jnp.logical_and(bounds[:-1] <= count, count < bounds[1:])
-    pct = (count - bounds[:-1]) / interval_sizes
+    # Do not extrapolate inactive intervals: their intermediate values can
+    # overflow even though they are multiplied by a zero indicator below.
+    interval_count = jnp.where(indicator, count, bounds[:-1])
+    pct = (interval_count - bounds[:-1]) / interval_sizes
     interp_vals = interpolate_fn(values[:-1], values[1:], pct)
     return indicator.dot(interp_vals) + (bounds[-1] <= count) * values[-1]
 
