@@ -64,7 +64,6 @@ GaLoreDimNumsOrFn = Union[
 ]
 
 _is_galore_dim_nums = lambda x: isinstance(x, GaLoreDimensionNumbers)
-_is_dim_nums_leaf = lambda x: x is None or isinstance(x, GaLoreDimensionNumbers)
 
 
 def _normalize_axes(
@@ -291,7 +290,6 @@ def scale_by_galore(
         _compute_projection_shapes,
         params,
         dim_nums,
-        is_leaf=_is_dim_nums_leaf,
     )
     projectors, proxies = jax.tree.transpose(
         jax.tree.structure(params),
@@ -396,7 +394,6 @@ def scale_by_galore(
         updates,
         state.projector,
         dim_nums,
-        is_leaf=_is_dim_nums_leaf,
     )
     low_rank_grads, new_projectors = jax.tree.transpose(
         jax.tree.structure(updates),
@@ -416,7 +413,6 @@ def scale_by_galore(
         new_projectors,
         updates,
         dim_nums,
-        is_leaf=_is_dim_nums_leaf,
     )
 
     new_state = GaLoreState(
