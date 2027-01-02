@@ -14,11 +14,14 @@
 # ==============================================================================
 """Tests for the SAM optimizer in `sam.py`."""
 
+import functools
+
 from absl.testing import absltest
 from absl.testing import parameterized
 import jax
 import jax.numpy as jnp
 from optax._src import alias
+from optax._src import base
 from optax._src import combine
 from optax._src import numerics
 from optax._src import test_utils
@@ -100,6 +103,37 @@ class SAMTest(parameterized.TestCase):
 
     test_utils.assert_trees_all_close(
         params, final_params, rtol=3e-2, atol=3e-2)
+
+  @parameterized.product(opaque_mode=(False, True), use_jit=(False, True))
+  def test_forwards_extra_args(self, opaque_mode, use_jit):
+    def scale_by_value():
+      def update_fn(updates, state, params=None, *, value, **extra_args):
+        del params, extra_args
+        return jax.tree.map(lambda u: -value * u, updates), state
+      return base.GradientTransformationExtraArgs(
+          base.init_empty_state, update_fn)
+
+    grad_fn = lambda p, _: 2 * p
+    params, value = jnp.array([1.0, -2.0]), 0.25
+
+    def run(opt, adv_opt, **extra_args):
+      sam = _sam.sam(opt, adv_opt, opaque_mode=opaque_mode)
+      # Chained with an optimizer that needs `value` even if SAM does not.
+      tx = combine.chain(sam, scale_by_value())
+      update_fn = jax.jit(tx.update) if use_jit else tx.update
+      if opaque_mode:
+        update_fn = functools.partial(tx.update, grad_fn=grad_fn)
+        if use_jit:
+          update_fn = jax.jit(update_fn)
+      p, state = params, tx.init(params)
+      for _ in range(4):
+        updates, state = update_fn(grad_fn(p, 0), state, p, **extra_args)
+        p = update.apply_updates(p, updates)
+      return p
+
+    expected = run(alias.sgd(value), alias.sgd(value), value=value)
+    actual = run(scale_by_value(), scale_by_value(), value=value)
+    test_utils.assert_trees_all_close(actual, expected)
 
 
 if __name__ == '__main__':

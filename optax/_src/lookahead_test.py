@@ -23,6 +23,7 @@ import jax.numpy as jnp
 import numpy as np
 from optax._src import alias
 from optax._src import base
+from optax._src import combine
 from optax._src import lookahead
 from optax._src import test_utils
 from optax._src import update
@@ -148,6 +149,32 @@ class LookaheadTest(parameterized.TestCase):
         optimizer, num_steps=2, params=self.synced_initial_params
     )
     test_utils.assert_trees_all_close(final_params.slow, correct_result)
+
+  @parameterized.product(chained=(False, True), use_jit=(False, True))
+  def test_forwards_extra_args(self, chained, use_jit):
+    """Checks that the fast optimizer receives the extra arguments."""
+
+    def fast_update_fn(updates, state, params=None, *, value):
+      del params
+      return jax.tree.map(lambda u: -value * u, updates), state
+
+    fast_optimizer = base.GradientTransformationExtraArgs(
+        base.init_empty_state, fast_update_fn
+    )
+    optimizer = lookahead.lookahead(
+        fast_optimizer, sync_period=2, slow_step_size=0.5
+    )
+    if chained:
+      optimizer = combine.chain(optimizer)
+    update_fn = jax.jit(optimizer.update) if use_jit else optimizer.update
+
+    params = self.synced_initial_params
+    state = optimizer.init(params)
+    for _ in range(2):
+      updates, state = update_fn(self.grads, state, params, value=0.5)
+      params = update.apply_updates(params, updates)
+    # x steps must be: 3 -> 2 -> 1, then sync halfway back to 3, which gives 2.
+    test_utils.assert_trees_all_close(params.slow, {'x': 2.0, 'y': -2.0})
 
 
 if __name__ == '__main__':
