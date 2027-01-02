@@ -238,6 +238,19 @@ class GaLoreTest(parameterized.TestCase):
     self.assertEqual(new_params["b"].shape, (32,))
     self.assertEqual(new_params["conv"].shape, (3, 3, 8))
 
+  def test_none_leaves_are_left_untouched(self):
+    params = {"w": jnp.ones((4, 3)), "b": None}
+    opt = _galore.galore(learning_rate=0.1, rank=2)
+    state = opt.init(params)
+    updates, _ = opt.update(params, state, params)
+    self.assertIsNone(updates["b"])
+
+    expected_state = opt.init({"w": params["w"]})
+    expected, _ = opt.update(
+        {"w": params["w"]}, expected_state, {"w": params["w"]}
+    )
+    self.assertTrue(jnp.array_equal(updates["w"], expected["w"]))
+
   def test_mu_dtype_controls_moment_dtype(self):
     params = jnp.ones((16, 32), dtype=jnp.bfloat16)
     # Configure mu_dtype through the base optimizer
