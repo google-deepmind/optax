@@ -19,6 +19,8 @@ from absl.testing import parameterized
 import jax
 import jax.numpy as jnp
 import numpy as np
+from optax._src import alias
+from optax._src import combine
 from optax._src import transform
 from optax._src import update
 from optax.contrib import _complex_valued
@@ -73,6 +75,31 @@ class ComplexValuedTest(parameterized.TestCase):
       np.testing.assert_allclose(loss, loss_complex, rtol=rtol)
       np.testing.assert_allclose(gx + gy * 1j, gz, rtol=rtol)
       np.testing.assert_allclose(x + y * 1j, z, rtol=rtol)
+
+  @parameterized.named_parameters([
+      ('direct', lambda opt: opt),
+      ('in_chain', combine.chain),
+  ])
+  def test_split_real_and_imaginary_forwards_extra_args(self, wrap):
+    x = jnp.array([1.0, 3.0])
+    y = jnp.array([2.0, -1.0])
+    z = x + y * 1j
+
+    # polyak_sgd requires the loss to be passed as the extra argument `value`.
+    optimizer = alias.polyak_sgd()
+    optimizer_complex = wrap(
+        _complex_valued.split_real_and_imaginary(optimizer)
+    )
+    loss, grads = jax.value_and_grad(_loss_fun_real_to_real)((x, y))
+    loss_complex, gz = jax.value_and_grad(_loss_fun_complex_to_real)(z)
+
+    (ux, uy), _ = optimizer.update(
+        grads, optimizer.init((x, y)), (x, y), value=loss
+    )
+    uz, _ = optimizer_complex.update(
+        gz.conj(), optimizer_complex.init(z), z, value=loss_complex
+    )
+    np.testing.assert_allclose(ux + uy * 1j, uz, rtol=1e-6)
 
 
 if __name__ == '__main__':

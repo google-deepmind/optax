@@ -86,7 +86,7 @@ class SplitRealAndImaginaryState(NamedTuple):
 
 def split_real_and_imaginary(
     inner: base.GradientTransformation,
-) -> base.GradientTransformation:
+) -> base.GradientTransformationExtraArgs:
   """Splits the real and imaginary components of complex updates into two.
 
   The inner transformation processes real parameters and updates, and the
@@ -99,19 +99,22 @@ def split_real_and_imaginary(
     inner: The inner transformation.
 
   Returns:
-    An `optax.GradientTransformation`.
+    An `optax.GradientTransformationExtraArgs`.
   """
+  inner = base.with_extra_args_support(inner)
 
   def init_fn(params):
     params = jax.tree.map(_complex_to_real_pair, params)
     inner_state = inner.init(params)
     return SplitRealAndImaginaryState(inner_state)
 
-  def update_fn(updates, state, params=None):
+  def update_fn(updates, state, params=None, **extra_args):
     inner_state = state.inner_state
     updates = jax.tree.map(_complex_to_real_pair, updates)
     params = jax.tree.map(_complex_to_real_pair, params)
-    updates, inner_state = inner.update(updates, inner_state, params)
+    updates, inner_state = inner.update(
+        updates, inner_state, params, **extra_args
+    )
     updates = jax.tree.map(
         _real_pair_to_complex,
         updates,
@@ -119,4 +122,4 @@ def split_real_and_imaginary(
     )
     return updates, SplitRealAndImaginaryState(inner_state)
 
-  return base.GradientTransformation(init_fn, update_fn)
+  return base.GradientTransformationExtraArgs(init_fn, update_fn)
