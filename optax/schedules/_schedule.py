@@ -318,7 +318,7 @@ def exponential_decay(
       p = jnp.floor(p)
       # Under jit, XLA can compute the division above as a multiplication by the
       # reciprocal, which can land just below an integer at a boundary.
-      p += (p + 1) * transition_steps <= decreased_count
+      p += (p + 1) * transition_steps <= jnp.asarray(decreased_count, p.dtype)
     decayed_value = jnp.where(
         decreased_count <= 0, init_value, init_value * jnp.power(decay_rate, p)
     )
