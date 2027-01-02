@@ -481,6 +481,22 @@ class StateUtilsTest(absltest.TestCase):
       for _, value in found_values:
         self.assertEqual(value, 2.0)
 
+    with self.subTest('Test modifying values nested below another match'):
+      # `count` is a field of the outer state and of the inner adam state, which
+      # is itself in a tuple.
+      opt = _inject.inject_hyperparams(alias.adam)(learning_rate=1.0)
+      state = opt.init(params)
+      new_state = _state_utils.tree_set(state, count=2.0)
+      found_values = _state_utils.tree_get_all_with_path(new_state, 'count')
+      self.assertEqual([value for _, value in found_values], [2.0, 2.0])
+
+      def in_adam_state(path, _):
+        return path[-1].tuple_name == 'ScaleByAdamState'
+
+      new_state = _state_utils.tree_set(state, in_adam_state, count=2.0)
+      self.assertEqual(new_state.count, 0)
+      self.assertEqual(new_state.inner_state[0].count, 2.0)
+
     with self.subTest('Test with optional filtering'):
       state = {'hparams': {'learning_rate': 1.0}, 'learning_rate': 'foo'}
       new_state = _state_utils.tree_set(
